@@ -1,0 +1,26 @@
+# Dependencias
+node_modules/
+vendor/
+
+# Compilación
+dist/
+build/
+target/
+
+# Variables de entorno y configuración local (contraseñas de la BD y del correo)
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Sistema operativo
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Registros
+*.log
