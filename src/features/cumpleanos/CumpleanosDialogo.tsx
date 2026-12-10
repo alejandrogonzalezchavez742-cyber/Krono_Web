@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
-import { Trash2 } from 'lucide-react'
+import { Share2, Trash2 } from 'lucide-react'
 import { Boton, CampoArea, CampoSelector, CampoTexto, Casilla, Dialogo, MensajeError } from '@/components/ui'
 import type { Cumpleanos } from '@/types/database'
 import { useContactos } from '@/features/directorio/api'
+import { CompartirDialogo } from '@/features/compartir/CompartirDialogo'
 import { useEliminarCumpleanos, useGuardarCumpleanos } from './api'
 
 interface Props {
@@ -29,6 +30,7 @@ function Formulario({ abierto, onCerrar, cumpleanos, contactoInicial }: Props) {
   const { data: contactos } = useContactos()
   const guardar = useGuardarCumpleanos()
   const eliminar = useEliminarCumpleanos()
+  const [compartiendo, setCompartiendo] = useState(false)
 
   function enviar(e: FormEvent) {
     e.preventDefault()
@@ -51,14 +53,18 @@ function Formulario({ abierto, onCerrar, cumpleanos, contactoInicial }: Props) {
       pie={
         <>
           {cumpleanos && (
-            <Boton
-              variante="peligro"
-              className="mr-auto"
-              icono={<Trash2 className="size-4" />}
-              onClick={() => confirm(`¿Eliminar el cumpleaños de ${cumpleanos.nombre} de todos los años?`) && eliminar.mutate(cumpleanos.id, { onSuccess: onCerrar })}
-            >
-              Eliminar
-            </Boton>
+            <>
+              <Boton
+                variante="peligro"
+                icono={<Trash2 className="size-4" />}
+                onClick={() => confirm(`¿Eliminar el cumpleaños de ${cumpleanos.nombre} de todos los años?`) && eliminar.mutate(cumpleanos.id, { onSuccess: onCerrar })}
+              >
+                Eliminar
+              </Boton>
+              <Boton variante="secundario" className="mr-auto" icono={<Share2 className="size-4" />} onClick={() => setCompartiendo(true)}>
+                Compartir
+              </Boton>
+            </>
           )}
           <Boton variante="secundario" onClick={onCerrar}>
             Cancelar
@@ -91,6 +97,15 @@ function Formulario({ abierto, onCerrar, cumpleanos, contactoInicial }: Props) {
         <CampoArea etiqueta="Notas" value={notas} onChange={(e) => setNotas(e.target.value)} />
         {(guardar.error || eliminar.error) && <MensajeError error={guardar.error ?? eliminar.error} />}
       </form>
+      {cumpleanos && (
+        <CompartirDialogo
+          abierto={compartiendo}
+          onCerrar={() => setCompartiendo(false)}
+          tipo="cumpleanos"
+          recursoId={cumpleanos.id}
+          nombre={`Cumpleaños de ${cumpleanos.nombre}`}
+        />
+      )}
     </Dialogo>
   )
 }

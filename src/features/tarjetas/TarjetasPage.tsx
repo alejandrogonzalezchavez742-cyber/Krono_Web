@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CircleCheck, ChevronLeft, ChevronRight, CreditCard, Pencil, Plus } from 'lucide-react'
+import { CircleCheck, ChevronLeft, Share2, ChevronRight, CreditCard, Pencil, Plus } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 import { Boton, BotonIcono, Cargando, EstadoVacio, Insignia, MensajeError, Panel } from '@/components/ui'
 import { cn } from '@/lib/cn'
@@ -7,6 +7,7 @@ import { diasEntre, hoyISO, sumarDias } from '@/lib/fechas'
 import { formatoDiaMes, formatoMoneda } from '@/lib/formato'
 import type { Gasto, Tarjeta } from '@/types/database'
 import { useGastosRango, useTarjetas } from './api'
+import { CompartirDialogo } from '@/features/compartir/CompartirDialogo'
 import { AlertaTarjetas } from './AlertaTarjetas'
 import { AvisoDatosSensibles } from './AvisoDatosSensibles'
 import { GastoDialogo } from './GastoDialogo'
@@ -26,6 +27,7 @@ export function TarjetasPage() {
   // Periodo elegido, como desplazamiento en meses desde el que contiene la fecha base
   const [desplazamiento, setDesplazamiento] = useState(0)
   const [guardada, setGuardada] = useState(false)
+  const [compartiendo, setCompartiendo] = useState(false)
 
   // El mensaje de "guardada" se retira solo
   useEffect(() => {
@@ -43,7 +45,9 @@ export function TarjetasPage() {
     return desplazarPeriodo(seleccionada, periodoQueContiene(seleccionada, fechaBase), desplazamiento)
   }, [seleccionada, fechaBase, desplazamiento])
 
-  const delPeriodo = seleccionada && periodo ? gastosDelPeriodo(gastos.data ?? [], seleccionada.id, periodo) : []
+  // El periodo elegido se pide aparte: así se puede navegar a cualquier fecha
+  const gastosPeriodo = useGastosRango(periodo?.inicio ?? hoy, periodo?.corte ?? hoy)
+  const delPeriodo = seleccionada && periodo ? gastosDelPeriodo(gastosPeriodo.data ?? [], seleccionada.id, periodo) : []
 
   const elegir = (t: Tarjeta) => {
     setDesplazamiento(0)
@@ -134,6 +138,9 @@ export function TarjetasPage() {
                 <BotonIcono etiqueta="Periodo siguiente" onClick={() => setDesplazamiento((d) => d + 1)}>
                   <ChevronRight className="size-5" />
                 </BotonIcono>
+                <BotonIcono etiqueta="Compartir sus cortes y pagos" onClick={() => setCompartiendo(true)}>
+                  <Share2 className="size-4" />
+                </BotonIcono>
                 <BotonIcono etiqueta="Editar tarjeta" onClick={() => setEditTarjeta(seleccionada)}>
                   <Pencil className="size-4" />
                 </BotonIcono>
@@ -161,6 +168,15 @@ export function TarjetasPage() {
         </div>
       )}
 
+      {seleccionada && (
+        <CompartirDialogo
+          abierto={compartiendo}
+          onCerrar={() => setCompartiendo(false)}
+          tipo="tarjeta"
+          recursoId={seleccionada.id}
+          nombre={seleccionada.nombre}
+        />
+      )}
       <TarjetaDialogo
         abierto={editTarjeta !== undefined}
         tarjeta={editTarjeta}

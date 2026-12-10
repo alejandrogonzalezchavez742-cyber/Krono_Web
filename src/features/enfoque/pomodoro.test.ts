@@ -27,4 +27,23 @@ describe('pomodoro', () => {
     e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: true })
     expect(e).toMatchObject({ modo: 'descanso_largo', enfoquesCompletados: 2, planeados: 900 })
   })
+
+  it('acepta una duración libre antes de empezar, dentro de los límites', () => {
+    let e = reducirPomodoro(estadoInicial(d), { tipo: 'duracion', minutos: 50 })
+    expect(e).toMatchObject({ planeados: 3000, restantes: 3000 })
+    expect(reducirPomodoro(e, { tipo: 'duracion', minutos: 999 }).planeados).toBe(240 * 60)
+    e = reducirPomodoro(e, { tipo: 'iniciar', ahora: 0 })
+    expect(reducirPomodoro(e, { tipo: 'duracion', minutos: 10 }).planeados).toBe(3000)
+  })
+
+  it('saltar un enfoque da un descanso corto aunque el ciclo esté cerrado', () => {
+    let e = estadoInicial(d)
+    e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: true })
+    e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: false })
+    e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: true })
+    expect(e.modo).toBe('descanso_largo')
+    e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: false })
+    e = reducirPomodoro(e, { tipo: 'siguiente', duraciones: d, enfoqueCompletado: false })
+    expect(e).toMatchObject({ modo: 'descanso_corto', enfoquesCompletados: 2 })
+  })
 })

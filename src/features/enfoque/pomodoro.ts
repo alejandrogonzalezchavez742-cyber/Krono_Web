@@ -18,7 +18,13 @@ export interface Duraciones {
 export interface Vinculo {
   eventoId: string | null
   habitoId: string | null
+  /** Tarea o tablero que otra persona me compartió y acepté */
+  compartidoId: string | null
+  /** Si es un tablero, la tarjeta en la que me enfoco */
+  tareaCompartidaId: string | null
 }
+
+export const SIN_VINCULO: Vinculo = { eventoId: null, habitoId: null, compartidoId: null, tareaCompartidaId: null }
 
 export interface EstadoPomodoro {
   modo: TipoSesion
@@ -41,7 +47,13 @@ export type AccionPomodoro =
   | { tipo: 'tick'; ahora: number }
   | { tipo: 'reiniciar' }
   | { tipo: 'vincular'; vinculo: Vinculo }
+  /** Duración libre para esta sesión; solo antes de empezar */
+  | { tipo: 'duracion'; minutos: number }
   | { tipo: 'siguiente'; duraciones: Duraciones; enfoqueCompletado: boolean }
+
+/** Límites de la duración libre (la base de datos acepta de 1 a 240 min). */
+export const MINIMO_MINUTOS = 1
+export const MAXIMO_MINUTOS = 240
 
 export const segundosDe = (modo: TipoSesion, d: Duraciones) => d[modo] * 60
 
@@ -54,7 +66,7 @@ export function estadoInicial(d: Duraciones): EstadoPomodoro {
     finEn: null,
     inicioEn: null,
     enfoquesCompletados: 0,
-    vinculo: { eventoId: null, habitoId: null },
+    vinculo: SIN_VINCULO,
   }
 }
 
@@ -96,10 +108,16 @@ export function reducirPomodoro(e: EstadoPomodoro, a: AccionPomodoro): EstadoPom
       return { ...e, restantes: e.planeados, corriendo: false, finEn: null, inicioEn: null }
     case 'vincular':
       return { ...e, vinculo: a.vinculo }
+    case 'duracion': {
+      if (e.inicioEn != null) return e
+      const s = Math.round(Math.min(MAXIMO_MINUTOS, Math.max(MINIMO_MINUTOS, a.minutos)) * 60)
+      return { ...e, planeados: s, restantes: s }
+    }
     case 'siguiente': {
       // Tras un enfoque toca descanso; tras un descanso, otro enfoque
       if (e.modo !== 'enfoque') return preparar(e, 'enfoque', a.duraciones)
-      const completados = e.enfoquesCompletados + (a.enfoqueCompletado ? 1 : 0)
+      if (!a.enfoqueCompletado) return preparar(e, 'descanso_corto', a.duraciones)
+      const completados = e.enfoquesCompletados + 1
       return preparar({ ...e, enfoquesCompletados: completados }, descansoTras(completados, a.duraciones), a.duraciones)
     }
   }

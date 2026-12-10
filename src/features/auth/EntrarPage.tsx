@@ -27,6 +27,18 @@ export function EntrarPage() {
     return <Navigate to={desde} replace />
   }
 
+  async function recuperar() {
+    if (!correo.trim()) return setError(new Error('Escribe tu correo y vuelve a pulsar "¿Olvidaste tu contraseña?".'))
+    setEnviando(true)
+    setError(null)
+    setAviso(null)
+    const r = await supabase.auth.resetPasswordForEmail(correo.trim(), { redirectTo: window.location.origin })
+    setEnviando(false)
+    if (r.error) return setError(new Error(traducir(r.error.message)))
+    // Mismo mensaje exista o no la cuenta: no revela qué correos están registrados
+    setAviso('Si hay una cuenta con ese correo, te enviamos un enlace para elegir una contraseña nueva.')
+  }
+
   async function enviar(e: FormEvent) {
     e.preventDefault()
     setEnviando(true)
@@ -44,6 +56,10 @@ export function EntrarPage() {
     if (r.error) return setError(new Error(traducir(r.error.message)))
     // Solo se recuerda un correo que sí pudo entrar
     if (r.data.session) setRecientes(recordarCorreo(correo))
+    // Con confirmación por correo, Supabase no da error si el correo ya existe: devuelve un usuario sin identidades
+    if (modo === 'registro' && r.data.user && r.data.user.identities?.length === 0) {
+      return setError(new Error('Ese correo ya tiene una cuenta. Entra con tu contraseña.'))
+    }
     if (modo === 'registro' && !r.data.session) {
       setAviso('Te enviamos un correo para confirmar tu cuenta. Ábrelo y vuelve a entrar.')
     }
@@ -127,12 +143,17 @@ export function EntrarPage() {
               name="password"
               ref={campoContrasena}
               required
-              minLength={8}
+              minLength={modo === 'registro' ? 8 : undefined}
               value={contrasena}
               onChange={(e) => setContrasena(e.target.value)}
               autoComplete={modo === 'entrar' ? 'current-password' : 'new-password'}
               ayuda={modo === 'registro' ? 'Mínimo 8 caracteres.' : undefined}
             />
+            {modo === 'entrar' && (
+              <button type="button" onClick={() => void recuperar()} disabled={enviando} className="-mt-2 self-start text-sm text-acento-texto hover:underline">
+                ¿Olvidaste tu contraseña?
+              </button>
+            )}
             {error && <MensajeError error={error} />}
             {aviso && <p className="rounded-lg bg-pago-tinte px-3 py-2 text-sm text-pago-texto">{aviso}</p>}
             <Boton type="submit" disabled={enviando}>
@@ -149,5 +170,7 @@ function traducir(mensaje: string): string {
   if (/invalid login credentials/i.test(mensaje)) return 'Correo o contraseña incorrectos.'
   if (/email not confirmed/i.test(mensaje)) return 'Confirma tu correo antes de entrar.'
   if (/already registered/i.test(mensaje)) return 'Ese correo ya tiene una cuenta.'
+  if (/rate limit|too many|for security purposes/i.test(mensaje)) return 'Demasiados intentos. Espera un momento y vuelve a intentarlo.'
+  if (/password should be at least|weak password/i.test(mensaje)) return 'Elige una contraseña más segura, de al menos 8 caracteres.'
   return mensaje
 }

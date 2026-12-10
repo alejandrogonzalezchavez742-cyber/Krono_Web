@@ -35,15 +35,19 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Cada categoría tiene su **marca**, un punto de color con su ícono. La misma marca se repite en la cuadrícula, el detalle del día, los próximos 15 días y la leyenda.
 - Filtro por categoría y navegación con teclado: flechas, RePág/AvPág e Inicio.
 
-### Tablero
-- Las tareas de Krono en tres columnas: **Por hacer**, **En progreso** y **Completada**.
-- Se mueven arrastrando o con los botones ‹ › (accesibles con teclado). Completar una tarea en el tablero la completa también en el calendario.
-- **Tareas sin fecha** para lo que todavía no tiene día.
+### Tableros
+- **Varios tableros**, uno por proyecto (Trabajo, Casa, Mudanza…), cada uno con tres columnas: **Por hacer**, **En progreso** y **Completada**.
+- Un tablero se marca como **Proyecto terminado** (y se puede reabrir). Los terminados se agrupan aparte en el selector.
+- Cada tarea tiene **fecha y hora límite** obligatorias. La tarjeta muestra la cuenta regresiva: «vence en 3 h», en ámbar cuando falta menos de un día y en rojo cuando ya venció.
+- Las tarjetas se mueven arrastrando o con los botones ‹ › (accesibles con teclado). Completar una tarea en el tablero la completa también en el calendario.
+- Las tarjetas **completadas** se pueden **ocultar** (con «Mostrar ocultas» para verlas de nuevo) o **eliminar**.
+- El **enfoque es opcional**: solo las tareas con «Usar enfoque» muestran el botón del temporizador y el tiempo enfocado.
+- Un tablero se puede **compartir completo**: la otra persona lo ve siempre actualizado, sin tus notas ni las tarjetas ocultas, y puede mover sus tarjetas entre columnas, dejarles notas cortas y enfocarse en ellas. Crear, editar y eliminar sigue siendo solo del dueño; el historial dice quién hizo cada cambio.
 - Búsqueda sin importar acentos y filtro por prioridad (alta, media o baja).
-- Cada tarjeta muestra sus **Pomodoros hechos frente a los estimados** y el tiempo enfocado.
 
 ### Enfoque
-- Temporizador Pomodoro con enfoque, descanso corto y descanso largo. Las duraciones se configuran y se guardan en tu cuenta.
+- Temporizador con enfoque, descanso corto y descanso largo. Las duraciones por defecto se guardan en tu cuenta.
+- **Duración libre:** antes de empezar escribes los minutos que quieras (de 1 a 240) o eliges un atajo (10, 15, 25, 45, 60, 90).
 - **Se vincula a una tarea o a un hábito.** Al empezar, la tarea pasa a *En progreso*. Al terminar el Pomodoro, Krono pregunta si ya quedó lista.
 - Sigue corriendo mientras navegas por la app: un mini temporizador en la barra superior y el tiempo en la pestaña del navegador.
 - El tiempo se mide contra la hora de fin, así que no se atrasa si la pestaña pasa a segundo plano. Las pausas no cuentan.
@@ -66,6 +70,15 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Búsqueda por nombre, teléfono o nota, sin importar los acentos.
 - Botones para **copiar** el número y para llamar.
 - Desde un contacto se agrega su **cumpleaños**, que queda vinculado.
+
+### Compartido
+- Comparte un **cumpleaños**, los **cortes y pagos de una tarjeta** o una **tarea o junta** con otra cuenta de Krono, escribiendo su correo.
+- La otra persona recibe un aviso y lo **acepta o lo rechaza**. Lo aceptado aparece en su calendario y en Hoy con la insignia «De (nombre)».
+- En **Enviados** ves a quién mandaste cada cosa y su estado (pendiente, aceptado o rechazado), y puedes **dejar de compartir** cuando quieras.
+- En las tareas compartidas, quien las recibe puede dejar **notas muy cortas** (máximo 140 caracteres) y **enfocarse** en ellas con el temporizador. Al terminar, quien la compartió recibe un aviso, por ejemplo: «Ana terminó 25 min de enfoque en «Renovar licencia»».
+- Los **montos de una tarjeta** solo se comparten si marcas la casilla, y antes aparece una **advertencia** que debes confirmar. Aun así, nunca se comparte el detalle de los gastos: solo el total por periodo.
+- Tus notas privadas nunca se comparten. Si borras el original, se retira automáticamente de quien lo recibió.
+- La **campana** de la barra superior reúne los avisos: solicitudes, respuestas, notas y enfoques terminados. Los nuevos también llegan como notificación del sistema.
 
 ### Alarmas
 Mientras Krono está abierto, revisa cada 30 segundos las juntas y tareas con alarma y lanza una notificación del sistema con sonido. Al abrirlo, también avisa las alarmas pendientes de ayer. Cada aviso se marca en la base de datos, así que no se repite al recargar la página ni en otra pestaña.
@@ -100,7 +113,7 @@ Hay tres opciones, que rotan con un clic: claro, oscuro o el del sistema. La opc
 
 **Un solo modelo de tarea.** No hay «tareas de Pomodoro» ni «tarjetas de Kanban» separadas. El `evento` de Krono tiene una `fecha` (calendario), un `estado` (tablero) y una `prioridad` (alta = ★ prioritaria). El tablero y el calendario son dos vistas de los mismos datos.
 
-**El enfoque se vincula, no se duplica.** Cada `sesion_enfoque` apunta opcionalmente a un evento o a un hábito. De ahí salen los Pomodoros por tarea, el cumplimiento automático de hábitos y los minutos del día.
+**El enfoque se vincula, no se duplica.** Cada `sesion_enfoque` apunta opcionalmente a un evento, a un hábito o a una tarea compartida. De ahí salen el tiempo enfocado por tarea, el cumplimiento automático de hábitos y los minutos del día.
 
 **La constancia se calcula, no se guarda.** La vista `v_constancia_diaria` combina en un solo resultado las sesiones, las tareas completadas y los hábitos cumplidos. No existe un contador que mantener sincronizado.
 
@@ -138,16 +151,20 @@ erDiagram
 | Tabla | Contenido |
 |---|---|
 | `perfiles` | Preferencias por usuario: zona horaria, duraciones del Pomodoro, hora de avisos. Se crea sola al registrarse. |
-| `eventos` | Tareas y juntas: fecha (opcional en tareas), hora, contexto, prioridad, estado Kanban, Pomodoros estimados y alarma. |
+| `tableros` | Tableros Kanban de cada usuario; `terminado` marca el proyecto terminado. |
+| `eventos` | Tareas y juntas: tablero (en tareas), fecha y hora (límite en tareas), contexto, prioridad, estado Kanban, `oculta`, `con_enfoque` y alarma. |
 | `sesiones_enfoque` | Cada Pomodoro: inicio, fin, segundos planeados y reales, si se completó, y su vínculo. |
 | `habitos` / `registros_habito` | Hábitos con días programados, meta diaria y meta de minutos de enfoque; un registro por hábito y día. |
 | `cumpleanos` | Regla anual, con año conocido o no y vínculo opcional a un contacto. |
 | `tarjetas` / `gastos` | Regla de corte y pago; gastos por tarjeta. |
 | `contactos` | Directorio en 4 categorías. |
+| `compartidos` | Qué compartió quién con quién, si incluye montos y su estado (pendiente, aceptado o rechazado). |
+| `notas_compartidas` | Notas de hasta 140 caracteres sobre una tarea compartida. |
+| `avisos` | Bandeja de avisos de cada usuario; la llenan triggers, nunca el cliente. |
 
 | Vista | Para qué |
 |---|---|
-| `v_enfoque_por_evento` | Pomodoros y segundos enfocados por tarea. |
+| `v_enfoque_por_evento` | Sesiones y segundos enfocados por tarea. |
 | `v_avance_habitos` | Avance de cada hábito por día: registros manuales más minutos de enfoque, y si se cumplió. |
 | `v_constancia_diaria` | Actividad por día para el mapa de calor. |
 
@@ -158,6 +175,7 @@ erDiagram
 - Las vistas usan **`security_invoker`**, así que aplican el RLS de quien consulta.
 - `user_id` toma `auth.uid()` por defecto: el frontend nunca lo envía.
 - Las restricciones `CHECK` validan las reglas en el servidor, no solo en el formulario. Por ejemplo: una junta exige contexto, fecha y hora; una tarjeta usa días de gracia **o** día fijo, nunca ambos; no hay alarma sin hora.
+- **Compartir no abre las tablas de origen.** El destinatario nunca lee `eventos`, `tarjetas` ni `gastos` del propietario: todo pasa por funciones `security definer` (`compartir`, `responder_compartido`, `recibidos`) que validan la propiedad y devuelven solo los campos necesarios. Las notas solo las escribe el destinatario de una tarea aceptada.
 - Al borrar una tarea o un hábito, sus sesiones de enfoque **se conservan** sin vínculo (`ON DELETE SET NULL (columna)`), para no perder la historia de constancia.
 
 ---
@@ -292,7 +310,7 @@ npx supabase gen types typescript --project-id <id-del-proyecto> > src/types/dat
 - [ ] **Estadísticas de enfoque**: minutos por contexto (Trabajo, Casa, Amigos), por semana y por tarea.
 - [ ] **Eventos recurrentes** (cada semana, cada mes) con la misma estrategia de regla + ocurrencias que los cumpleaños.
 - [ ] **Subtareas** y orden manual dentro de cada columna del tablero.
-- [ ] **Tiempo real** con Supabase Realtime, para sincronizar varias pestañas y dispositivos sin recargar.
+- [ ] **Tiempo real** con Supabase Realtime, para sincronizar pestañas y dispositivos, y recibir los avisos al instante (hoy se revisan cada 30 segundos).
 - [ ] **Presupuesto por tarjeta** y alerta al acercarse al límite.
 - [ ] Importar y exportar a **iCalendar (.ics)** y CSV.
 

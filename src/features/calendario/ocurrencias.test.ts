@@ -6,7 +6,7 @@ const base = { user_id: 'u', creado_en: '', actualizado_en: '' }
 
 const evento = (o: Partial<Evento>): Evento => ({
   ...base, id: crypto.randomUUID(), tipo: 'tarea', titulo: 'x', notas: null, fecha: '2026-12-09', hora: null, contexto: null,
-  prioridad: 'media', estado: 'por_hacer', completada_en: null, pomodoros_estimados: null, alarma_activa: false, alarma_notificada_en: null, ...o,
+  prioridad: 'media', estado: 'por_hacer', completada_en: null, tablero_id: 'b1', oculta: false, con_enfoque: false, alarma_activa: false, alarma_notificada_en: null, ...o,
 })
 
 const tarjeta: Tarjeta = {
@@ -68,5 +68,75 @@ describe('construirOcurrencias', () => {
     expect(mapa.get('2026-12-30')![0]).toMatchObject({ categoria: 'pago', monto: 400 })
     // El pago del corte de noviembre (10 nov + 20 días = 30 nov) queda fuera de diciembre
     expect([...mapa.values()].flat()).toHaveLength(2)
+  })
+})
+
+describe('lo compartido en el calendario', () => {
+  const base = { id: 'r1', estado: 'aceptado' as const, propietario_nombre: 'Ana', mensaje: null, creado_en: '' }
+  const reglaTarjeta = { nombre: 'Oro', dia_corte: 10, dias_gracia: 20, dia_limite_pago: null, activa: true }
+  const gastos = [{ fecha: '2026-12-01', monto: 300 }]
+
+  it('muestra el cumpleaños y el evento compartidos con quién los mandó', () => {
+    const mapa = construirOcurrencias(
+      {
+        eventos: [], cumpleanos: [], tarjetas: [], gastos: [],
+        compartidos: [
+          { ...base, incluir_monto: false, tipo: 'cumpleanos', datos: { nombre: 'Luis', fecha_nacimiento: '2000-12-20', anio_conocido: true } },
+          { ...base, id: 'r2', incluir_monto: false, tipo: 'evento', datos: { id: 'e1', titulo: 'Mudanza', tipo: 'tarea', fecha: '2026-12-20', hora: null, contexto: null, prioridad: 'alta', estado: 'por_hacer' } },
+        ],
+      },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    const dia = mapa.get('2026-12-20')!
+    expect(dia.map((o) => [o.titulo, o.de])).toEqual([['Mudanza', 'Ana'], ['Cumpleaños de Luis', 'Ana']])
+    expect(dia[0]!.prioritaria).toBe(true)
+  })
+
+  it('una tarjeta compartida sin montos no muestra el total aunque haya gastos', () => {
+    const sin = construirOcurrencias(
+      { eventos: [], cumpleanos: [], tarjetas: [], gastos: [], compartidos: [{ ...base, incluir_monto: false, tipo: 'tarjeta', datos: { ...reglaTarjeta, gastos_por_dia: gastos } }] },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(sin.get('2026-12-10')![0]).toMatchObject({ categoria: 'corte', monto: null, de: 'Ana' })
+
+    const con = construirOcurrencias(
+      { eventos: [], cumpleanos: [], tarjetas: [], gastos: [], compartidos: [{ ...base, incluir_monto: true, tipo: 'tarjeta', datos: { ...reglaTarjeta, gastos_por_dia: gastos } }] },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(con.get('2026-12-10')![0]!.monto).toBe(300)
+  })
+
+  it('una tarea compartida sola y también dentro de un tablero compartido sale una vez', () => {
+    const tarea = { id: 'e1', titulo: 'Mudanza', fecha: '2026-12-20', hora: null, contexto: null, prioridad: 'media' as const, estado: 'por_hacer' as const, con_enfoque: false }
+    const mapa = construirOcurrencias(
+      {
+        eventos: [], cumpleanos: [], tarjetas: [], gastos: [],
+        compartidos: [
+          { ...base, id: 'rt', incluir_monto: false, tipo: 'tablero', datos: { tablero_id: 't1', nombre: 'Casa', terminado: false, tareas: [tarea] } },
+          { ...base, id: 're', incluir_monto: false, tipo: 'evento', datos: { ...tarea, tipo: 'tarea' } },
+        ],
+      },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(mapa.get('2026-12-20')!.map((o) => o.clave)).toEqual(['r:re'])
+  })
+
+  it('ignora lo pendiente y lo que ya no existe', () => {
+    const mapa = construirOcurrencias(
+      {
+        eventos: [], cumpleanos: [], tarjetas: [], gastos: [],
+        compartidos: [
+          { ...base, estado: 'pendiente', incluir_monto: false, tipo: 'cumpleanos', datos: { nombre: 'X', fecha_nacimiento: '2000-12-20', anio_conocido: true } },
+          { ...base, incluir_monto: false, tipo: 'evento', datos: null },
+        ],
+      },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    expect(mapa.size).toBe(0)
   })
 })

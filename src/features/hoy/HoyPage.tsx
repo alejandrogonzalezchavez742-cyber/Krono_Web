@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, CalendarPlus, Pause, Play, Sparkles, Timer } from 'lucide-react'
+import { ArrowRight, CalendarPlus, Inbox, Pause, Play, Sparkles, Timer } from 'lucide-react'
 import { Link, useNavigate } from 'react-router'
 import { Boton, Cargando, EncabezadoPanel, EstadoVacio, MensajeError, Panel } from '@/components/ui'
 import { hoyISO, sumarDias } from '@/lib/fechas'
@@ -7,6 +7,7 @@ import { formatoDiaMes, formatoDuracion, formatoFechaLarga, formatoReloj } from 
 import { queryClient } from '@/lib/queryClient'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/features/auth/AuthProvider'
+import { useRecibidos } from '@/features/compartir/api'
 import { deEvento } from '@/features/calendario/ocurrencias'
 import { useEditorOcurrencias } from '@/features/calendario/useEditorOcurrencias'
 import { useOcurrencias } from '@/features/calendario/useOcurrencias'
@@ -40,6 +41,8 @@ export function HoyPage() {
   const habitos = useHabitosConAvance()
   const constancia = useConstancia(sumarDias(hoy, -SEMANAS_MAPA * 7))
   const editor = useEditorOcurrencias()
+  const { data: recibidos } = useRecibidos()
+  const porResponder = (recibidos ?? []).filter((r) => r.estado === 'pendiente')
 
   const deHoy = mapa.get(hoy) ?? []
   const vencidas = (tablero ?? [])
@@ -51,7 +54,7 @@ export function HoyPage() {
 
   // Sugerencia de enfoque: la tarea abierta más prioritaria y más próxima
   const sugerida = [...(tablero ?? [])]
-    .filter((e) => e.estado !== 'completada')
+    .filter((e) => e.estado !== 'completada' && e.con_enfoque)
     .sort((a, b) => ORDEN_PRIORIDAD[a.prioridad] - ORDEN_PRIORIDAD[b.prioridad] || (a.fecha ?? '9999').localeCompare(b.fecha ?? '9999'))[0]
 
   const nombre = perfil?.nombre ?? sesion?.user.user_metadata?.nombre
@@ -65,6 +68,18 @@ export function HoyPage() {
           {nombre ? `, ${nombre}` : ''}
         </h1>
       </header>
+
+      {porResponder.length > 0 && (
+        <Link to="/compartido" className="flex items-center gap-3 rounded-2xl border border-acento bg-seleccion px-4 py-3 text-sm hover:bg-hover">
+          <Inbox className="size-5 shrink-0 text-acento-texto" aria-hidden />
+          <span className="flex-1">
+            {porResponder.length === 1
+              ? `${porResponder[0]!.propietario_nombre} te compartió algo. Acéptalo o recházalo.`
+              : `Tienes ${porResponder.length} cosas compartidas por responder.`}
+          </span>
+          <ArrowRight className="size-4 text-acento-texto" aria-hidden />
+        </Link>
+      )}
 
       {vacio && <BienvenidaDemo />}
 

@@ -105,8 +105,9 @@ security definer
 set search_path = ''
 as $$
 begin
+    -- Recortado: un nombre largo no debe impedir el registro
     insert into public.perfiles (id, nombre)
-    values (new.id, new.raw_user_meta_data ->> 'nombre')
+    values (new.id, left(nullif(btrim(new.raw_user_meta_data ->> 'nombre'), ''), 120))
     on conflict (id) do nothing;
     return new;
 end;
@@ -116,6 +117,30 @@ drop trigger if exists trg_auth_nuevo_usuario on auth.users;
 create trigger trg_auth_nuevo_usuario
     after insert on auth.users
     for each row execute function public.crear_perfil_nuevo_usuario();
+
+-- Cuentas creadas antes de este trigger
+insert into public.perfiles (id)
+select id from auth.users
+on conflict (id) do nothing;
+
+-- Una zona horaria inválida haría fallar las vistas de constancia
+create or replace function public.validar_zona_horaria()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    perform now() at time zone new.zona_horaria;
+    return new;
+exception when others then
+    raise exception 'Zona horaria no válida: %', new.zona_horaria;
+end;
+$$;
+
+drop trigger if exists trg_perfiles_zona on public.perfiles;
+create trigger trg_perfiles_zona
+    before insert or update of zona_horaria on public.perfiles
+    for each row execute function public.validar_zona_horaria();
 
 
 -- ---------------------------------------------------------------------
@@ -136,8 +161,6 @@ create table if not exists public.eventos (
     prioridad             public.prioridad     not null default 'media',
     estado                public.estado_evento not null default 'por_hacer',
     completada_en         timestamptz,
-    -- Cuántos Pomodoros crees que necesita (opcional)
-    pomodoros_estimados   smallint      check (pomodoros_estimados between 1 and 40),
     alarma_activa         boolean       not null default false,
     alarma_notificada_en  timestamptz,
     creado_en             timestamptz   not null default now(),
@@ -169,6 +192,12 @@ begin
         new.completada_en := coalesce(new.completada_en, now());
     elsif new.estado <> 'completada' then
         new.completada_en := null;
+        -- Solo se ocultan tarjetas completadas
+        new.oculta := false;
+    end if;
+    -- Las juntas no viven en tableros
+    if new.tipo = 'junta' then
+        new.tablero_id := null;
     end if;
     return new;
 end;
@@ -176,7 +205,7 @@ $$;
 
 drop trigger if exists trg_eventos_completada on public.eventos;
 create trigger trg_eventos_completada
-    before insert or update of estado on public.eventos
+    before insert or update on public.eventos
     for each row execute function public.sincronizar_completada_en();
 
 drop trigger if exists trg_eventos_actualizado on public.eventos;
@@ -267,14 +296,32 @@ create table if not exists public.tarjetas (
 );
 
 -- Krono solo guarda un alias de la tarjeta ("BBVA Azul", "Visa terminación 1234").
--- Rechaza en nombre y notas: 5+ dígitos seguidos (aunque lleven espacios,
--- puntos o guiones), fechas de vencimiento tipo 08/27 y palabras como CVV o NIP.
+-- Rechaza, en el nombre y en las notas por separado:
+--   * 10 o más dígitos casi seguidos (con espacios, guiones, puntos, comas,
+--     diagonales o guiones bajos entre ellos): números de tarjeta o de cuenta.
+--     Montos ("1,500.00") y fechas ("2026-03-01") no llegan a 10 dígitos.
+--   * una fecha de vencimiento (08/27) junto a "vence", "exp", "valid"…
+--   * palabras como CVV, NIP o PIN.
 -- La app hace la misma revisión antes de enviar (src/features/tarjetas/datosSensibles.ts).
+create or replace function public.texto_con_datos_sensibles(p text)
+returns boolean
+language sql
+immutable
+set search_path = ''
+as $$
+    select coalesce(
+        p ~ '[0-9]([^0-9[:alpha:]]{0,3}[0-9]){9,}'
+        or (p ~* '(venc|expir|caduc|valid|\mexp\M)'
+            and p ~ '(^|[^0-9])(0?[1-9]|1[0-2]) ?[/-] ?([0-9]{4}|[0-9]{2})([^0-9]|$)')
+        or p ~* '\m(cvv|cvc|cv2|nip|pin|password|token)\M',
+        false);
+$$;
+
 alter table public.tarjetas drop constraint if exists chk_tarjetas_sin_datos_sensibles;
+-- NOT VALID: no se revisan filas antiguas; si alguna incumple, la app pide corregirla al editarla
 alter table public.tarjetas add constraint chk_tarjetas_sin_datos_sensibles check (
-    (nombre || ' ' || coalesce(notas, '')) !~ '[0-9]([[:space:].-]?[0-9]){4,}'
-    and (nombre || ' ' || coalesce(notas, '')) !~ '(^|[^0-9])(0[1-9]|1[0-2]) ?[/-] ?([0-9]{4}|[0-9]{2})([^0-9]|$)'
-    and (nombre || ' ' || coalesce(notas, '')) !~* '\m(cvv|cvc|cv2|nip|pin|password|token)\M'
+    not public.texto_con_datos_sensibles(nombre)
+    and not public.texto_con_datos_sensibles(notas)
 ) not valid;
 
 drop trigger if exists trg_tarjetas_actualizado on public.tarjetas;
@@ -410,6 +457,69 @@ create index if not exists idx_sesiones_habito on public.sesiones_enfoque (habit
 
 
 -- ---------------------------------------------------------------------
+-- TABLEROS: cada tarea vive en un tablero Kanban. Un tablero se puede
+-- marcar como "Proyecto terminado" y compartir completo.
+-- ---------------------------------------------------------------------
+create table if not exists public.tableros (
+    id              uuid        primary key default gen_random_uuid(),
+    user_id         uuid        not null default auth.uid()
+                                references auth.users (id) on delete cascade,
+    nombre          text        not null check (btrim(nombre) <> '' and char_length(nombre) <= 60),
+    terminado       boolean     not null default false,
+    terminado_en    timestamptz,
+    creado_en       timestamptz not null default now(),
+    actualizado_en  timestamptz not null default now(),
+    constraint uq_tableros_id_user unique (id, user_id)
+);
+
+create index if not exists idx_tableros_user on public.tableros (user_id, terminado);
+
+-- Papelera: un tablero eliminado se guarda 15 días y luego se borra solo
+alter table public.tableros add column if not exists eliminado_en timestamptz;
+create index if not exists idx_tableros_papelera on public.tableros (eliminado_en) where eliminado_en is not null;
+
+drop trigger if exists trg_tableros_actualizado on public.tableros;
+create trigger trg_tableros_actualizado
+    before update on public.tableros
+    for each row execute function public.tocar_actualizado_en();
+
+-- Columnas nuevas de eventos (para bases creadas con versiones anteriores)
+alter table public.eventos add column if not exists tablero_id uuid;
+-- Solo las completadas se pueden ocultar del tablero
+alter table public.eventos add column if not exists oculta boolean not null default false;
+-- El enfoque es opcional: solo las tareas con esta casilla lo muestran
+alter table public.eventos add column if not exists con_enfoque boolean not null default false;
+-- Los Pomodoros estimados ya no se usan
+alter table public.eventos drop column if exists pomodoros_estimados;
+
+alter table public.eventos drop constraint if exists fk_eventos_tablero;
+alter table public.eventos add constraint fk_eventos_tablero
+    foreign key (tablero_id, user_id) references public.tableros (id, user_id) on delete cascade;
+
+alter table public.eventos drop constraint if exists chk_eventos_oculta;
+alter table public.eventos add constraint chk_eventos_oculta
+    check (not oculta or estado = 'completada');
+
+create index if not exists idx_eventos_tablero on public.eventos (tablero_id) where tablero_id is not null;
+
+-- Migración: las tareas sin tablero pasan a "Mi tablero" de su dueño
+insert into public.tableros (user_id, nombre)
+select distinct e.user_id, 'Mi tablero'
+from public.eventos e
+where e.tipo = 'tarea' and e.tablero_id is null
+  and not exists (select 1 from public.tableros t where t.user_id = e.user_id);
+
+update public.eventos e
+set tablero_id = (select t.id from public.tableros t where t.user_id = e.user_id order by t.creado_en limit 1)
+where e.tipo = 'tarea' and e.tablero_id is null;
+
+-- Toda tarea pertenece a un tablero; las juntas no
+alter table public.eventos drop constraint if exists chk_eventos_tarea_tablero;
+alter table public.eventos add constraint chk_eventos_tarea_tablero
+    check (tipo <> 'tarea' or tablero_id is not null);
+
+
+-- ---------------------------------------------------------------------
 -- ROW LEVEL SECURITY
 -- Cada usuario ve y modifica solo sus filas. anon no tiene acceso.
 -- ---------------------------------------------------------------------
@@ -430,7 +540,7 @@ declare
     t text;
 begin
     foreach t in array array[
-        'eventos', 'contactos', 'cumpleanos', 'tarjetas', 'gastos',
+        'tableros', 'eventos', 'contactos', 'cumpleanos', 'tarjetas', 'gastos',
         'habitos', 'registros_habito', 'sesiones_enfoque'
     ] loop
         execute format('alter table public.%I enable row level security', t);
@@ -560,21 +670,27 @@ declare
     v_contacto uuid;
     v_habito   uuid;
     v_evento   uuid;
+    v_casa     uuid;
+    v_trabajo  uuid;
 begin
     if auth.uid() is null then
         raise exception 'Necesitas iniciar sesión';
     end if;
 
-    insert into public.eventos (tipo, titulo, notas, fecha, hora, contexto, prioridad, estado, alarma_activa, pomodoros_estimados) values
-        ('tarea', 'Pagar predial',            'Vence hoy en ventanilla',       current_date,     null,    null,      'alta',  'por_hacer',   false, null),
-        ('junta', 'Junta de equipo',          'Revisión semanal del proyecto', current_date,     '10:00', 'trabajo', 'media', 'por_hacer',   true,  null),
-        ('tarea', 'Comprar regalo para mamá', null,                            current_date + 2, null,    null,      'media', 'por_hacer',   false, null),
-        ('junta', 'Cena de cumpleaños',       'Restaurante del centro',        current_date + 2, '20:30', 'amigos',  'baja',  'por_hacer',   true,  null),
-        ('tarea', 'Renovar licencia',         'Llevar comprobante de domicilio', current_date + 5, null,  null,      'alta',  'por_hacer',   false, null),
-        ('tarea', 'Organizar fotos del viaje', null,                           null,             null,    null,      'baja',  'por_hacer',   false, 2);
+    insert into public.tableros (nombre) values ('Casa') returning id into v_casa;
+    insert into public.tableros (nombre) values ('Trabajo') returning id into v_trabajo;
 
-    insert into public.eventos (tipo, titulo, fecha, contexto, prioridad, estado, pomodoros_estimados)
-    values ('tarea', 'Preparar presentación trimestral', current_date + 3, 'trabajo', 'alta', 'en_progreso', 4)
+    insert into public.eventos (tipo, tablero_id, titulo, notas, fecha, hora, contexto, prioridad, estado, alarma_activa, con_enfoque) values
+        ('tarea', v_casa, 'Pagar predial',            'Vence hoy en ventanilla',         current_date,     '18:00', null,      'alta',  'por_hacer',  false, false),
+        ('junta', null,   'Junta de equipo',          'Revisión semanal del proyecto',   current_date,     '10:00', 'trabajo', 'media', 'por_hacer',  true,  false),
+        ('tarea', v_casa, 'Comprar regalo para mamá', null,                              current_date + 2, '19:00', null,      'media', 'por_hacer',  false, false),
+        ('junta', null,   'Cena de cumpleaños',       'Restaurante del centro',          current_date + 2, '20:30', 'amigos',  'baja',  'por_hacer',  true,  false),
+        ('tarea', v_casa, 'Renovar licencia',         'Llevar comprobante de domicilio', current_date + 5, '13:00', null,      'alta',  'por_hacer',  false, false),
+        ('tarea', v_casa, 'Organizar fotos del viaje', null,                             current_date + 7, '20:00', null,      'baja',  'por_hacer',  false, true),
+        ('tarea', v_trabajo, 'Enviar reporte mensual', null,                             current_date - 2, '17:00', 'trabajo', 'media', 'completada', false, false);
+
+    insert into public.eventos (tipo, tablero_id, titulo, fecha, hora, contexto, prioridad, estado, con_enfoque)
+    values ('tarea', v_trabajo, 'Preparar presentación trimestral', current_date + 3, '12:00', 'trabajo', 'alta', 'en_progreso', true)
     returning id into v_evento;
 
     insert into public.sesiones_enfoque (tipo, evento_id, inicio, fin, segundos_planeados, segundos_reales, completada) values
@@ -616,3 +732,913 @@ begin
     select v_habito, current_date - g, 1 from generate_series(1, 4) g;
 end;
 $$;
+
+
+-- =====================================================================
+--  COMPARTIR ENTRE USUARIOS
+--
+--  Flujo:
+--    1. El propietario comparte un cumpleaños, una tarjeta o un evento
+--       con el correo de otra cuenta de Krono  → rpc compartir()
+--    2. El destinatario lo acepta o lo rechaza   → rpc responder_compartido()
+--    3. Lo aceptado se lee con                   → rpc recibidos()
+--    4. El propietario puede quitarlo en cualquier momento (DELETE).
+--
+--  Las tablas de origen (eventos, tarjetas, gastos…) siguen siendo solo
+--  del propietario: el destinatario nunca las lee directamente. recibidos()
+--  devuelve únicamente los campos necesarios; de una tarjeta, los montos
+--  solo si el propietario los incluyó, y solo como totales por día (sin
+--  conceptos de gasto). Las notas del propietario no se comparten.
+--
+--  Todo cambio genera un aviso para la otra persona (tabla avisos).
+-- =====================================================================
+
+do $$ begin
+    create type public.tipo_compartido as enum ('cumpleanos', 'tarjeta', 'evento', 'tablero');
+exception when duplicate_object then null; end $$;
+
+-- Bases creadas antes de que existieran los tableros compartidos.
+-- Ojo: en la misma transacción el valor nuevo solo se usa como texto
+-- (p_tipo::text = 'tablero'), por eso las funciones de abajo comparan así.
+alter type public.tipo_compartido add value if not exists 'tablero';
+
+do $$ begin
+    create type public.estado_compartido as enum ('pendiente', 'aceptado', 'rechazado');
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+    create type public.tipo_aviso as enum (
+        'compartido_nuevo', 'compartido_aceptado', 'compartido_rechazado',
+        'compartido_quitado', 'nota_nueva', 'enfoque_terminado');
+exception when duplicate_object then null; end $$;
+
+-- Quien recibe un tablero puede mover sus tarjetas; el dueño recibe un aviso
+alter type public.tipo_aviso add value if not exists 'tarea_movida';
+
+
+create table if not exists public.compartidos (
+    id                   uuid        primary key default gen_random_uuid(),
+    propietario_id       uuid        not null default auth.uid()
+                                     references auth.users (id) on delete cascade,
+    destinatario_id      uuid        not null references auth.users (id) on delete cascade,
+    -- Copias para mostrar sin exponer auth.users
+    propietario_nombre   text        not null,
+    destinatario_correo  text        not null,
+    tipo                 public.tipo_compartido not null,
+    recurso_id           uuid        not null,
+    incluir_monto        boolean     not null default false,
+    mensaje              text        check (char_length(mensaje) <= 140),
+    estado               public.estado_compartido not null default 'pendiente',
+    creado_en            timestamptz not null default now(),
+    respondido_en        timestamptz,
+
+    constraint chk_compartidos_no_a_si_mismo check (propietario_id <> destinatario_id),
+    constraint chk_compartidos_monto_solo_tarjeta check (not incluir_monto or tipo = 'tarjeta'),
+    constraint uq_compartidos unique (propietario_id, destinatario_id, tipo, recurso_id)
+);
+
+create index if not exists idx_compartidos_destinatario on public.compartidos (destinatario_id, estado);
+create index if not exists idx_compartidos_recurso on public.compartidos (tipo, recurso_id);
+
+
+-- Notas muy cortas que el destinatario deja en una tarea o junta compartida
+create table if not exists public.notas_compartidas (
+    id             uuid        primary key default gen_random_uuid(),
+    compartido_id  uuid        not null references public.compartidos (id) on delete cascade,
+    autor_id       uuid        not null default auth.uid() references auth.users (id) on delete cascade,
+    texto          text        not null check (btrim(texto) <> '' and char_length(texto) <= 140),
+    creado_en      timestamptz not null default now()
+);
+
+create index if not exists idx_notas_compartido on public.notas_compartidas (compartido_id, creado_en);
+
+-- En un tablero compartido, la nota va sobre una de sus tarjetas
+alter table public.notas_compartidas add column if not exists evento_id uuid;
+-- Nombre de quien la escribió: el dueño no puede leer perfiles ajenos
+alter table public.notas_compartidas add column if not exists autor_nombre text;
+create index if not exists idx_notas_evento on public.notas_compartidas (evento_id, creado_en) where evento_id is not null;
+
+
+-- Bandeja de avisos. Solo los crean los triggers de abajo.
+create table if not exists public.avisos (
+    id             uuid        primary key default gen_random_uuid(),
+    user_id        uuid        not null references auth.users (id) on delete cascade,
+    tipo           public.tipo_aviso not null,
+    texto          text        not null,
+    compartido_id  uuid        references public.compartidos (id) on delete set null,
+    leido          boolean     not null default false,
+    creado_en      timestamptz not null default now()
+);
+
+create index if not exists idx_avisos_user on public.avisos (user_id, leido, creado_en desc);
+
+
+-- El enfoque del destinatario en una tarea compartida
+alter table public.sesiones_enfoque
+    add column if not exists compartido_id uuid references public.compartidos (id) on delete set null;
+
+-- En un tablero compartido, la tarjeta concreta (sin llave foránea: es de otra persona)
+alter table public.sesiones_enfoque add column if not exists tarea_compartida_id uuid;
+
+alter table public.sesiones_enfoque drop constraint if exists chk_sesiones_vinculo;
+alter table public.sesiones_enfoque add constraint chk_sesiones_vinculo
+    check (tipo = 'enfoque' or (evento_id is null and habito_id is null and compartido_id is null and tarea_compartida_id is null));
+-- (Sin check que obligue compartido_id: al retirarse el envío queda en null y
+-- la sesión debe conservarse. El trigger de abajo valida al insertar.)
+alter table public.sesiones_enfoque drop constraint if exists chk_sesiones_tarea_compartida;
+
+-- ¿La tarjeta sigue en ese tablero y visible? Quien recibe el tablero no puede
+-- leer eventos ajenos (RLS), así que esto lo responde sin exponer nada más.
+create or replace function public.tarea_en_tablero(p_evento uuid, p_tablero uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1 from public.eventos e
+        join public.tableros b on b.id = e.tablero_id
+        where e.id = p_evento and e.tablero_id = p_tablero and e.tipo = 'tarea' and not e.oculta
+          and b.eliminado_en is null);
+$$;
+
+-- La usa la política de notas, que se evalúa como quien escribe: solo responde sí o no
+revoke execute on function public.tarea_en_tablero(uuid, uuid) from public, anon;
+grant execute on function public.tarea_en_tablero(uuid, uuid) to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- RLS de compartir
+-- ---------------------------------------------------------------------
+alter table public.compartidos enable row level security;
+alter table public.notas_compartidas enable row level security;
+alter table public.avisos enable row level security;
+
+-- Ambas partes ven el registro; solo el propietario lo quita.
+-- Crear y responder se hace por RPC, que valida todo.
+drop policy if exists compartidos_select on public.compartidos;
+create policy compartidos_select on public.compartidos
+    for select to authenticated
+    using ((select auth.uid()) in (propietario_id, destinatario_id));
+
+drop policy if exists compartidos_delete on public.compartidos;
+create policy compartidos_delete on public.compartidos
+    for delete to authenticated
+    using ((select auth.uid()) = propietario_id);
+
+drop policy if exists notas_select on public.notas_compartidas;
+create policy notas_select on public.notas_compartidas
+    for select to authenticated
+    using (exists (
+        select 1 from public.compartidos c
+        where c.id = compartido_id and (select auth.uid()) in (c.propietario_id, c.destinatario_id)));
+
+-- Solo el destinatario escribe, en eventos aceptados
+drop policy if exists notas_insert on public.notas_compartidas;
+create policy notas_insert on public.notas_compartidas
+    for insert to authenticated
+    with check (
+        autor_id = (select auth.uid())
+        and exists (
+            select 1 from public.compartidos c
+            where c.id = compartido_id
+              and c.destinatario_id = (select auth.uid())
+              and c.estado = 'aceptado'
+              and (
+                  -- Tarea suelta: la nota va al envío
+                  (c.tipo::text = 'evento' and evento_id is null)
+                  -- Tablero: la nota va a una de sus tarjetas visibles
+                  or (c.tipo::text = 'tablero' and evento_id is not null
+                      and public.tarea_en_tablero(evento_id, c.recurso_id)))));
+
+drop policy if exists notas_delete on public.notas_compartidas;
+create policy notas_delete on public.notas_compartidas
+    for delete to authenticated
+    using (autor_id = (select auth.uid()));
+
+drop policy if exists avisos_select on public.avisos;
+create policy avisos_select on public.avisos
+    for select to authenticated using (user_id = (select auth.uid()));
+
+drop policy if exists avisos_update on public.avisos;
+create policy avisos_update on public.avisos
+    for update to authenticated
+    using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+drop policy if exists avisos_delete on public.avisos;
+create policy avisos_delete on public.avisos
+    for delete to authenticated using (user_id = (select auth.uid()));
+
+
+-- ---------------------------------------------------------------------
+-- Funciones auxiliares (security definer: leen datos de ambas partes,
+-- por eso cada una filtra explícitamente y no se exponen por API)
+-- ---------------------------------------------------------------------
+create or replace function public.nombre_para_mostrar(p_user uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    -- Sin nombre, la parte del correo antes de la @ (no el correo completo)
+    select coalesce(nullif(btrim(p.nombre), ''), split_part(u.email, '@', 1), 'Alguien')
+    from auth.users u
+    left join public.perfiles p on p.id = u.id
+    where u.id = p_user;
+$$;
+
+create or replace function public.titulo_recurso(p_tipo public.tipo_compartido, p_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case p_tipo::text
+        when 'cumpleanos' then (select 'el cumpleaños de ' || nombre from public.cumpleanos where id = p_id)
+        when 'tarjeta'    then (select 'los cortes de ' || nombre from public.tarjetas where id = p_id)
+        when 'evento'     then (select '«' || titulo || '»' from public.eventos where id = p_id)
+        when 'tablero'    then (select 'el tablero «' || nombre || '»' from public.tableros where id = p_id)
+    end;
+$$;
+
+-- Inserta un aviso; si el usuario ya no existe (borrado en cascada), lo omite
+create or replace function public.crear_aviso(p_user uuid, p_tipo public.tipo_aviso, p_texto text, p_compartido uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    insert into public.avisos (user_id, tipo, texto, compartido_id)
+    values (p_user, p_tipo, p_texto, p_compartido);
+exception when foreign_key_violation then
+    null;
+end;
+$$;
+
+revoke execute on function public.nombre_para_mostrar(uuid) from public, anon, authenticated;
+revoke execute on function public.titulo_recurso(public.tipo_compartido, uuid) from public, anon, authenticated;
+revoke execute on function public.crear_aviso(uuid, public.tipo_aviso, text, uuid) from public, anon, authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- RPC: compartir, responder y leer lo recibido
+-- ---------------------------------------------------------------------
+create or replace function public.compartir(
+    p_correo         text,
+    p_tipo           public.tipo_compartido,
+    p_recurso_id     uuid,
+    p_incluir_monto  boolean default false,
+    p_mensaje        text default null
+)
+returns public.compartidos
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_yo           uuid := auth.uid();
+    v_destinatario uuid;
+    v_propio       boolean;
+    v_fila         public.compartidos;
+begin
+    if v_yo is null then
+        raise exception 'Necesitas iniciar sesión';
+    end if;
+
+    select id into v_destinatario
+    from auth.users
+    where lower(email) = lower(btrim(p_correo))
+      and email_confirmed_at is not null;
+
+    if v_destinatario is null then
+        raise exception 'No hay ninguna cuenta de Krono con ese correo';
+    end if;
+    if v_destinatario = v_yo then
+        raise exception 'No puedes compartir contigo';
+    end if;
+
+    -- Solo se comparte lo propio
+    v_propio := case p_tipo::text
+        when 'cumpleanos' then exists (select 1 from public.cumpleanos where id = p_recurso_id and user_id = v_yo)
+        when 'tarjeta'    then exists (select 1 from public.tarjetas   where id = p_recurso_id and user_id = v_yo)
+        when 'evento'     then exists (select 1 from public.eventos    where id = p_recurso_id and user_id = v_yo)
+        when 'tablero'    then exists (select 1 from public.tableros   where id = p_recurso_id and user_id = v_yo and eliminado_en is null)
+    end;
+    if not coalesce(v_propio, false) then
+        raise exception 'No encontramos eso entre tus datos';
+    end if;
+
+    insert into public.compartidos as c (
+        propietario_id, destinatario_id, propietario_nombre, destinatario_correo,
+        tipo, recurso_id, incluir_monto, mensaje)
+    values (
+        v_yo, v_destinatario, public.nombre_para_mostrar(v_yo), lower(btrim(p_correo)),
+        p_tipo, p_recurso_id, p_tipo = 'tarjeta' and coalesce(p_incluir_monto, false),
+        nullif(btrim(p_mensaje), ''))
+    -- Volver a compartir lo mismo actualiza montos y mensaje sin cambiar el
+    -- estado. Si la otra persona lo rechazó, se puede reenviar después de 7 días.
+    on conflict (propietario_id, destinatario_id, tipo, recurso_id) do update
+        set incluir_monto = excluded.incluir_monto,
+            mensaje       = excluded.mensaje,
+            estado        = case when c.estado = 'rechazado' then 'pendiente' else c.estado end,
+            creado_en     = case when c.estado = 'rechazado' then now() else c.creado_en end,
+            respondido_en = case when c.estado = 'rechazado' then null else c.respondido_en end
+        where c.estado <> 'rechazado'
+           or c.respondido_en < now() - interval '7 days'
+    returning * into v_fila;
+
+    if v_fila.id is null then
+        raise exception 'Esa persona lo rechazó hace poco. Podrás volver a enviarlo en unos días.';
+    end if;
+    return v_fila;
+end;
+$$;
+
+create or replace function public.responder_compartido(p_id uuid, p_aceptar boolean)
+returns public.compartidos
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_fila public.compartidos;
+begin
+    if p_aceptar is null then
+        raise exception 'Indica si lo aceptas o lo rechazas';
+    end if;
+
+    update public.compartidos
+    set estado = case when p_aceptar then 'aceptado'::public.estado_compartido else 'rechazado' end,
+        respondido_en = now()
+    where id = p_id and destinatario_id = auth.uid()
+      and (estado = 'pendiente' or (estado = 'aceptado' and not p_aceptar))
+    returning * into v_fila;
+
+    if v_fila.id is null then
+        raise exception 'Ese envío ya no existe o ya lo respondiste';
+    end if;
+    return v_fila;
+end;
+$$;
+
+-- Lo que me compartieron (pendiente o aceptado), con solo los campos necesarios
+create or replace function public.recibidos()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select coalesce(jsonb_agg(fila order by (fila ->> 'creado_en') desc), '[]'::jsonb)
+    from (
+        select jsonb_build_object(
+            'id', c.id,
+            'tipo', c.tipo,
+            'estado', c.estado,
+            'propietario_nombre', c.propietario_nombre,
+            'mensaje', c.mensaje,
+            'incluir_monto', c.incluir_monto,
+            'creado_en', c.creado_en,
+            'datos', case c.tipo::text
+                when 'cumpleanos' then (
+                    select jsonb_build_object(
+                        'nombre', b.nombre,
+                        'fecha_nacimiento', b.fecha_nacimiento,
+                        'anio_conocido', b.anio_conocido)
+                    from public.cumpleanos b where b.id = c.recurso_id)
+                when 'tarjeta' then (
+                    select jsonb_build_object(
+                        'nombre', t.nombre,
+                        'dia_corte', t.dia_corte,
+                        'dias_gracia', t.dias_gracia,
+                        'dia_limite_pago', t.dia_limite_pago,
+                        'activa', t.activa,
+                        -- Totales por día, sin conceptos: solo si se incluyeron montos
+                        'gastos_por_dia', case when c.incluir_monto then (
+                            select coalesce(jsonb_agg(jsonb_build_object('fecha', g.fecha, 'monto', g.total)), '[]'::jsonb)
+                            from (
+                                select fecha, sum(monto) as total
+                                from public.gastos
+                                where tarjeta_id = t.id and fecha >= current_date - 500
+                                group by fecha
+                            ) g) end)
+                    from public.tarjetas t where t.id = c.recurso_id)
+                when 'evento' then (
+                    select jsonb_build_object(
+                        'id', e.id,
+                        'titulo', e.titulo,
+                        'tipo', e.tipo,
+                        'fecha', e.fecha,
+                        'hora', e.hora,
+                        'contexto', e.contexto,
+                        'prioridad', e.prioridad,
+                        'estado', e.estado)
+                    from public.eventos e where e.id = c.recurso_id)
+                -- Tablero completo y siempre actualizado: sin notas ni tarjetas ocultas
+                when 'tablero' then (
+                    select jsonb_build_object(
+                        'tablero_id', b.id,
+                        'nombre', b.nombre,
+                        'terminado', b.terminado,
+                        'tareas', (
+                            select coalesce(jsonb_agg(jsonb_build_object(
+                                'id', e.id,
+                                'titulo', e.titulo,
+                                'fecha', e.fecha,
+                                'hora', e.hora,
+                                'contexto', e.contexto,
+                                'prioridad', e.prioridad,
+                                'estado', e.estado,
+                                'con_enfoque', e.con_enfoque) order by e.fecha nulls last, e.titulo), '[]'::jsonb)
+                            from public.eventos e
+                            where e.tablero_id = b.id and not e.oculta))
+                    from public.tableros b where b.id = c.recurso_id)
+            end
+        ) as fila
+        from public.compartidos c
+        where c.destinatario_id = auth.uid()
+          and c.estado in ('pendiente', 'aceptado')
+          -- Un tablero en la papelera deja de verse (vuelve si lo restauran),
+          -- y también las tareas suyas que se compartieron sueltas
+          and not (c.tipo::text = 'tablero' and exists (
+              select 1 from public.tableros b where b.id = c.recurso_id and b.eliminado_en is not null))
+          and not (c.tipo::text = 'evento' and exists (
+              select 1 from public.eventos e join public.tableros b on b.id = e.tablero_id
+              where e.id = c.recurso_id and b.eliminado_en is not null))
+    ) s;
+$$;
+
+revoke execute on function public.compartir(text, public.tipo_compartido, uuid, boolean, text) from public, anon;
+revoke execute on function public.responder_compartido(uuid, boolean) from public, anon;
+revoke execute on function public.recibidos() from public, anon;
+grant execute on function public.compartir(text, public.tipo_compartido, uuid, boolean, text) to authenticated;
+grant execute on function public.responder_compartido(uuid, boolean) to authenticated;
+grant execute on function public.recibidos() to authenticated;
+
+
+-- ---------------------------------------------------------------------
+-- Triggers: avisos para la otra persona
+-- ---------------------------------------------------------------------
+create or replace function public.avisar_compartido()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_que text;
+begin
+    if tg_op = 'DELETE' then
+        v_que := coalesce(public.titulo_recurso(old.tipo, old.recurso_id), 'algo');
+        if old.estado <> 'rechazado' then
+            perform public.crear_aviso(old.destinatario_id, 'compartido_quitado',
+                old.propietario_nombre || ' dejó de compartir ' || v_que, null);
+        end if;
+        return old;
+    end if;
+
+    v_que := coalesce(public.titulo_recurso(new.tipo, new.recurso_id), 'algo');
+
+    if new.estado = 'pendiente' and (tg_op = 'INSERT' or old.estado <> 'pendiente') then
+        perform public.crear_aviso(new.destinatario_id, 'compartido_nuevo',
+            new.propietario_nombre || ' te compartió ' || v_que, new.id);
+    elsif tg_op = 'UPDATE' and new.estado <> old.estado then
+        perform public.crear_aviso(new.propietario_id,
+            case when new.estado = 'aceptado' then 'compartido_aceptado'::public.tipo_aviso else 'compartido_rechazado' end,
+            public.nombre_para_mostrar(new.destinatario_id)
+                || case when new.estado = 'aceptado' then ' aceptó ' else ' rechazó ' end || v_que,
+            new.id);
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_compartidos_aviso on public.compartidos;
+create trigger trg_compartidos_aviso
+    after insert or update or delete on public.compartidos
+    for each row execute function public.avisar_compartido();
+
+create or replace function public.avisar_nota()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c public.compartidos;
+begin
+    select * into c from public.compartidos where id = new.compartido_id;
+    perform public.crear_aviso(c.propietario_id, 'nota_nueva',
+        new.autor_nombre || ' comentó en '
+            || coalesce(
+                case when new.evento_id is not null
+                    then (select '«' || titulo || '»' from public.eventos where id = new.evento_id) end,
+                public.titulo_recurso(c.tipo, c.recurso_id), 'una tarea')
+            || ': ' || new.texto,
+        c.id);
+    return new;
+end;
+$$;
+
+-- El nombre del autor lo pone la base de datos, no el navegador
+create or replace function public.firmar_nota()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    new.autor_nombre := coalesce(public.nombre_para_mostrar(new.autor_id), 'Alguien');
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_notas_firmar on public.notas_compartidas;
+create trigger trg_notas_firmar
+    before insert on public.notas_compartidas
+    for each row execute function public.firmar_nota();
+
+update public.notas_compartidas set autor_nombre = coalesce(public.nombre_para_mostrar(autor_id), 'Alguien')
+where autor_nombre is null;
+
+drop trigger if exists trg_notas_aviso on public.notas_compartidas;
+create trigger trg_notas_aviso
+    after insert on public.notas_compartidas
+    for each row execute function public.avisar_nota();
+
+-- Valida el vínculo del enfoque y avisa al propietario cuando termina
+create or replace function public.validar_enfoque_compartido()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if new.compartido_id is not null and not exists (
+        select 1 from public.compartidos c
+        where c.id = new.compartido_id and c.destinatario_id = new.user_id and c.estado = 'aceptado'
+          and ((c.tipo::text = 'evento' and new.tarea_compartida_id is null)
+               or (c.tipo::text = 'tablero' and new.tarea_compartida_id is not null
+                   and public.tarea_en_tablero(new.tarea_compartida_id, c.recurso_id)))
+    ) then
+        raise exception 'Solo puedes enfocarte en tareas que te compartieron y aceptaste';
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_sesiones_validar_compartido on public.sesiones_enfoque;
+create trigger trg_sesiones_validar_compartido
+    before insert or update of compartido_id, tarea_compartida_id on public.sesiones_enfoque
+    for each row execute function public.validar_enfoque_compartido();
+
+create or replace function public.avisar_enfoque_compartido()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c public.compartidos;
+begin
+    if new.compartido_id is null or new.tipo <> 'enfoque' then
+        return new;
+    end if;
+    select * into c from public.compartidos where id = new.compartido_id;
+    perform public.crear_aviso(c.propietario_id, 'enfoque_terminado',
+        public.nombre_para_mostrar(new.user_id)
+            || case when new.completada then ' terminó ' else ' trabajó ' end
+            || greatest(1, round(new.segundos_reales / 60.0))::int || ' min de enfoque en '
+            || coalesce(
+                case when new.tarea_compartida_id is not null
+                    then (select '«' || titulo || '»' from public.eventos where id = new.tarea_compartida_id) end,
+                public.titulo_recurso(c.tipo, c.recurso_id), 'una tarea'),
+        c.id);
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_sesiones_aviso_compartido on public.sesiones_enfoque;
+create trigger trg_sesiones_aviso_compartido
+    after insert on public.sesiones_enfoque
+    for each row execute function public.avisar_enfoque_compartido();
+
+-- Al borrar el original, se retiran sus envíos (y se avisa al destinatario)
+create or replace function public.retirar_compartidos()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    delete from public.compartidos
+    where tipo = tg_argv[0]::public.tipo_compartido and recurso_id = old.id;
+    return old;
+end;
+$$;
+
+drop trigger if exists trg_eventos_retirar_compartidos on public.eventos;
+create trigger trg_eventos_retirar_compartidos
+    before delete on public.eventos
+    for each row execute function public.retirar_compartidos('evento');
+
+drop trigger if exists trg_cumpleanos_retirar_compartidos on public.cumpleanos;
+create trigger trg_cumpleanos_retirar_compartidos
+    before delete on public.cumpleanos
+    for each row execute function public.retirar_compartidos('cumpleanos');
+
+drop trigger if exists trg_tableros_retirar_compartidos on public.tableros;
+create trigger trg_tableros_retirar_compartidos
+    before delete on public.tableros
+    for each row execute function public.retirar_compartidos('tablero');
+
+drop trigger if exists trg_tarjetas_retirar_compartidos on public.tarjetas;
+create trigger trg_tarjetas_retirar_compartidos
+    before delete on public.tarjetas
+    for each row execute function public.retirar_compartidos('tarjeta');
+
+
+-- =====================================================================
+--  HISTORIAL DE TARJETAS: quién cambió qué y cuándo en cada tablero.
+--  Lo llena un trigger, así que no depende de la app y no se puede
+--  falsear desde el navegador. Lo leen el dueño del tablero y quienes
+--  lo tienen compartido (aceptado).
+-- =====================================================================
+
+do $$ begin
+    create type public.accion_tarea as enum (
+        'creada', 'editada', 'movida', 'completada', 'reabierta', 'ocultada', 'mostrada', 'eliminada');
+exception when duplicate_object then null; end $$;
+
+create table if not exists public.historial_tareas (
+    id            uuid        primary key default gen_random_uuid(),
+    tablero_id    uuid        not null references public.tableros (id) on delete cascade,
+    -- Sin llave foránea: el historial sobrevive a la tarea eliminada
+    evento_id     uuid        not null,
+    titulo        text        not null,
+    autor_id      uuid        references auth.users (id) on delete set null,
+    autor_nombre  text        not null,
+    accion        public.accion_tarea not null,
+    detalle       text,
+    creado_en     timestamptz not null default now()
+);
+
+create index if not exists idx_historial_tablero on public.historial_tareas (tablero_id, creado_en desc);
+create index if not exists idx_historial_evento on public.historial_tareas (evento_id, creado_en desc);
+
+alter table public.historial_tareas enable row level security;
+
+-- Quien recibe el tablero no puede leer eventos ajenos (RLS), así que esta
+-- función dice, sin exponer nada más, si la tarjeta sigue existiendo y visible.
+create or replace function public.tarea_visible_en_tablero(p_evento uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select exists (
+        select 1 from public.eventos e
+        where e.id = p_evento and not e.oculta
+          and (e.user_id = auth.uid()
+               or exists (
+                   select 1 from public.compartidos c
+                   where c.tipo::text = 'tablero' and c.recurso_id = e.tablero_id
+                     and c.destinatario_id = auth.uid() and c.estado = 'aceptado')));
+$$;
+
+revoke execute on function public.tarea_visible_en_tablero(uuid) from public, anon;
+grant execute on function public.tarea_visible_en_tablero(uuid) to authenticated;
+
+drop policy if exists historial_select on public.historial_tareas;
+create policy historial_select on public.historial_tareas
+    for select to authenticated
+    using (
+        -- El dueño ve todo el historial
+        exists (select 1 from public.tableros t where t.id = tablero_id and t.user_id = (select auth.uid()))
+        -- Quien lo recibió, solo el de las tarjetas que hoy puede ver
+        or (exists (
+                select 1 from public.compartidos c
+                where c.tipo::text = 'tablero' and c.recurso_id = tablero_id
+                  and c.destinatario_id = (select auth.uid()) and c.estado = 'aceptado')
+            and public.tarea_visible_en_tablero(evento_id)));
+
+create or replace function public.registrar_historial_tarea()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_autor   uuid := auth.uid();
+    v_nombre  text := coalesce(public.nombre_para_mostrar(auth.uid()), 'Sistema');
+    v_campos  text[] := '{}';
+    v_estado  text[] := array['Por hacer', 'En progreso', 'Completada'];
+    f         public.eventos;
+begin
+    f := case when tg_op = 'DELETE' then old else new end;
+    if f.tipo <> 'tarea' or f.tablero_id is null then
+        return f;
+    end if;
+
+    if tg_op = 'INSERT' then
+        insert into public.historial_tareas (tablero_id, evento_id, titulo, autor_id, autor_nombre, accion)
+        values (new.tablero_id, new.id, new.titulo, v_autor, v_nombre, 'creada');
+        return new;
+    end if;
+
+    if tg_op = 'DELETE' then
+        -- Si se borra el tablero entero, su historial se va con él
+        if exists (select 1 from public.tableros where id = old.tablero_id) then
+            insert into public.historial_tareas (tablero_id, evento_id, titulo, autor_id, autor_nombre, accion)
+            values (old.tablero_id, old.id, old.titulo, v_autor, v_nombre, 'eliminada');
+        end if;
+        return old;
+    end if;
+
+    -- UPDATE: un registro por tipo de cambio
+    if new.estado <> old.estado then
+        insert into public.historial_tareas (tablero_id, evento_id, titulo, autor_id, autor_nombre, accion, detalle)
+        values (new.tablero_id, new.id, new.titulo, v_autor, v_nombre,
+            case
+                when new.estado = 'completada' then 'completada'::public.accion_tarea
+                when old.estado = 'completada' then 'reabierta'
+                else 'movida'
+            end,
+            v_estado[array_position(enum_range(null::public.estado_evento), old.estado)]
+                || ' → ' || v_estado[array_position(enum_range(null::public.estado_evento), new.estado)]);
+    end if;
+
+    if new.oculta <> old.oculta and new.estado = old.estado then
+        insert into public.historial_tareas (tablero_id, evento_id, titulo, autor_id, autor_nombre, accion)
+        values (new.tablero_id, new.id, new.titulo, v_autor, v_nombre,
+            case when new.oculta then 'ocultada'::public.accion_tarea else 'mostrada' end);
+    end if;
+
+    if new.titulo is distinct from old.titulo then v_campos := array_append(v_campos, 'título'); end if;
+    if new.fecha is distinct from old.fecha or new.hora is distinct from old.hora then v_campos := array_append(v_campos, 'fecha límite'); end if;
+    if new.prioridad is distinct from old.prioridad then v_campos := array_append(v_campos, 'prioridad'); end if;
+    if new.contexto is distinct from old.contexto then v_campos := array_append(v_campos, 'contexto'); end if;
+    if new.notas is distinct from old.notas then v_campos := array_append(v_campos, 'notas'); end if;
+    if new.con_enfoque is distinct from old.con_enfoque then v_campos := array_append(v_campos, 'enfoque'); end if;
+    if new.tablero_id is distinct from old.tablero_id then v_campos := array_append(v_campos, 'tablero'); end if;
+
+    if cardinality(v_campos) > 0 then
+        insert into public.historial_tareas (tablero_id, evento_id, titulo, autor_id, autor_nombre, accion, detalle)
+        values (new.tablero_id, new.id, new.titulo, v_autor, v_nombre, 'editada', array_to_string(v_campos, ', '));
+    end if;
+    return new;
+end;
+$$;
+
+revoke execute on function public.registrar_historial_tarea() from public, anon, authenticated;
+
+drop trigger if exists trg_eventos_historial on public.eventos;
+create trigger trg_eventos_historial
+    after insert or update or delete on public.eventos
+    for each row execute function public.registrar_historial_tarea();
+
+
+-- =====================================================================
+--  TABLEROS COMPARTIDOS: quien recibe un tablero puede mover sus
+--  tarjetas entre columnas. Queda en el historial con su nombre y el
+--  dueño recibe un aviso. Editar, ocultar y eliminar siguen siendo
+--  solo del dueño.
+-- =====================================================================
+
+create or replace function public.mover_tarea_compartida(
+    p_compartido  uuid,
+    p_evento      uuid,
+    p_estado      public.estado_evento
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c        public.compartidos;
+    v_tarea  public.eventos;
+    v_nombre text[] := array['Por hacer', 'En progreso', 'Completada'];
+begin
+    if p_estado is null then
+        raise exception 'Indica a qué columna va';
+    end if;
+
+    select * into c from public.compartidos
+    where id = p_compartido and destinatario_id = auth.uid()
+      and tipo::text = 'tablero' and estado = 'aceptado';
+    if c.id is null then
+        raise exception 'Ya no tienes acceso a ese tablero';
+    end if;
+
+    if exists (select 1 from public.tableros where id = c.recurso_id and eliminado_en is not null) then
+        raise exception 'Ya no tienes acceso a ese tablero';
+    end if;
+    if exists (select 1 from public.tableros where id = c.recurso_id and terminado) then
+        raise exception 'El proyecto ya está terminado: solo su dueño puede reabrirlo';
+    end if;
+
+    select * into v_tarea from public.eventos
+    where id = p_evento and tablero_id = c.recurso_id and tipo = 'tarea' and not oculta
+    for update;
+    if v_tarea.id is null then
+        raise exception 'Esa tarjeta ya no está en el tablero';
+    end if;
+    if v_tarea.estado = p_estado then
+        return;
+    end if;
+
+    -- El trigger del historial registra el cambio con el nombre de quien lo hizo
+    update public.eventos set estado = p_estado where id = p_evento;
+
+    perform public.crear_aviso(c.propietario_id, 'tarea_movida'::text::public.tipo_aviso,
+        public.nombre_para_mostrar(auth.uid()) || ' movió «' || v_tarea.titulo || '» a '
+            || v_nombre[array_position(enum_range(null::public.estado_evento), p_estado)],
+        c.id);
+end;
+$$;
+
+revoke execute on function public.mover_tarea_compartida(uuid, uuid, public.estado_evento) from public, anon;
+grant execute on function public.mover_tarea_compartida(uuid, uuid, public.estado_evento) to authenticated;
+
+
+-- =====================================================================
+--  PAPELERA DE TABLEROS: eliminar un tablero lo manda a la papelera.
+--  Ahí se puede restaurar durante 15 días; después se borra de la base
+--  de datos con sus tareas, su historial y sus envíos.
+-- =====================================================================
+
+-- Las tareas de un tablero en la papelera no se ven en ningún lado
+-- (calendario, Hoy, alarmas, enfoque) hasta que se restaure
+drop policy if exists eventos_select on public.eventos;
+create policy eventos_select on public.eventos
+    for select to authenticated
+    using (
+        (select auth.uid()) = user_id
+        and (tablero_id is null or not exists (
+            select 1 from public.tableros b where b.id = tablero_id and b.eliminado_en is not null)));
+
+-- Avisa a quienes lo tenían compartido cuando va a la papelera o vuelve
+create or replace function public.avisar_papelera_tablero()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    c public.compartidos;
+begin
+    if (old.eliminado_en is null) = (new.eliminado_en is null) then
+        return new;
+    end if;
+    for c in
+        select * from public.compartidos
+        where tipo::text = 'tablero' and recurso_id = new.id and estado = 'aceptado'
+    loop
+        perform public.crear_aviso(c.destinatario_id, 'compartido_quitado',
+            c.propietario_nombre
+                || case when new.eliminado_en is null then ' restauró el tablero «' else ' eliminó el tablero «' end
+                || new.nombre || '»',
+            c.id);
+    end loop;
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_tableros_papelera on public.tableros;
+create trigger trg_tableros_papelera
+    after update of eliminado_en on public.tableros
+    for each row execute function public.avisar_papelera_tablero();
+
+-- Borra lo que lleva más de 15 días en la papelera (de todas las cuentas).
+-- Solo la ejecuta el programador de tareas, no la API.
+create or replace function public.vaciar_papelera()
+returns integer
+language sql
+security definer
+set search_path = ''
+as $$
+    with borrados as (
+        delete from public.tableros
+        where eliminado_en < now() - interval '15 days'
+        returning 1)
+    select count(*)::integer from borrados;
+$$;
+
+revoke execute on function public.vaciar_papelera() from public, anon, authenticated;
+
+-- Programa la limpieza diaria (3:17 a. m., hora del servidor) con pg_cron.
+-- Si pg_cron no está disponible, la app también borra al abrir el tablero
+-- lo que ya venció de la propia cuenta.
+do $$
+begin
+    create extension if not exists pg_cron with schema pg_catalog;
+    perform cron.schedule('krono-vaciar-papelera', '17 3 * * *', 'select public.vaciar_papelera()');
+exception when others then
+    raise notice 'pg_cron no está disponible (%): la papelera se vaciará desde la app', sqlerrm;
+end $$;

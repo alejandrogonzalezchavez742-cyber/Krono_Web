@@ -6,7 +6,7 @@ import { EventoDialogo } from '@/features/eventos/EventoDialogo'
 import type { Ocurrencia } from './ocurrencias'
 
 type Editor =
-  | { tipo: 'evento'; evento: Evento | null; fecha?: FechaISO | null; estado?: EstadoEvento }
+  | { tipo: 'evento'; evento: Evento | null; fecha?: FechaISO | null; estado?: EstadoEvento; tablero?: string | null }
   | { tipo: 'cumpleanos'; cumpleanos: Cumpleanos | null }
   | null
 
@@ -22,10 +22,12 @@ export function useEditorOcurrencias() {
   const abrir = (o: Ocurrencia) => {
     if (o.origen.tipo === 'evento') setEditor({ tipo: 'evento', evento: o.origen.evento })
     else if (o.origen.tipo === 'cumpleanos') setEditor({ tipo: 'cumpleanos', cumpleanos: o.origen.cumpleanos })
-    else void navegar(`/tarjetas?tarjeta=${o.origen.tarjeta.id}&fecha=${o.fecha}`)
+    else if (o.origen.tipo === 'tarjeta') void navegar(`/tarjetas?tarjeta=${o.origen.tarjeta.id}&fecha=${o.fecha}`)
+    else void navegar('/compartido')
   }
 
-  const nuevoEvento = (fecha?: FechaISO | null, estado?: EstadoEvento) => setEditor({ tipo: 'evento', evento: null, fecha, estado })
+  const nuevoEvento = (fecha?: FechaISO | null, estado?: EstadoEvento, tablero?: string | null) =>
+    setEditor({ tipo: 'evento', evento: null, fecha, estado, tablero })
   const editarEvento = (evento: Evento) => setEditor({ tipo: 'evento', evento })
   const nuevoCumpleanos = () => setEditor({ tipo: 'cumpleanos', cumpleanos: null })
 
@@ -37,6 +39,7 @@ export function useEditorOcurrencias() {
         evento={editor?.tipo === 'evento' ? editor.evento : null}
         fechaInicial={editor?.tipo === 'evento' ? editor.fecha : null}
         estadoInicial={editor?.tipo === 'evento' ? editor.estado : undefined}
+        tableroInicial={editor?.tipo === 'evento' ? editor.tablero : null}
       />
       <CumpleanosDialogo abierto={editor?.tipo === 'cumpleanos'} onCerrar={cerrar} cumpleanos={editor?.tipo === 'cumpleanos' ? editor.cumpleanos : null} />
     </>

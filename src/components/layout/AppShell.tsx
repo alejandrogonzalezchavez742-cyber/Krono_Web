@@ -1,9 +1,10 @@
-import { CalendarDays, CreditCard, House, KanbanSquare, LogOut, Repeat, Timer, Users } from 'lucide-react'
+import { CalendarDays, CreditCard, House, KanbanSquare, LogOut, Repeat, Share2, Timer, Users } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { BotonIcono } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { useAlarmas } from '@/features/alarmas/useAlarmas'
 import { cerrarSesion } from '@/features/auth/AuthProvider'
+import { CampanaAvisos } from '@/features/compartir/CampanaAvisos'
 import { MiniTemporizador } from '@/features/enfoque/MiniTemporizador'
 import { SelectorTema } from '@/features/tema/SelectorTema'
 
@@ -29,6 +30,7 @@ const SECCIONES = [
     enlaces: [
       { a: '/tarjetas', nombre: 'Tarjetas', icono: CreditCard },
       { a: '/directorio', nombre: 'Directorio', icono: Users },
+      { a: '/compartido', nombre: 'Compartido', icono: Share2 },
     ],
   },
 ]
@@ -77,6 +79,7 @@ export function AppShell() {
           <span className="font-display font-semibold lg:hidden">Krono</span>
           <div className="ml-auto flex items-center gap-1">
             <MiniTemporizador />
+            <CampanaAvisos />
             <SelectorTema />
             <BotonIcono etiqueta="Cerrar sesión" onClick={() => void cerrarSesion()}>
               <LogOut className="size-[18px]" />
@@ -90,7 +93,7 @@ export function AppShell() {
 
       {/* Navegación inferior en móvil */}
       <nav aria-label="Principal" className="fixed inset-x-0 bottom-0 z-10 border-t border-borde bg-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
-        <ul className="grid grid-cols-7">
+        <ul className="grid grid-cols-8">
           {TODOS.map((e) => (
             <li key={e.a}>
               <NavLink

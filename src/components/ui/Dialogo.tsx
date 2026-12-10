@@ -28,7 +28,8 @@ export function Dialogo({ abierto, onCerrar, titulo, children, pie }: DialogoPro
   return (
     <dialog
       ref={ref}
-      onClose={onCerrar}
+      // React propaga "close" por el árbol de componentes: solo cuenta el de este diálogo
+      onClose={(e) => e.target === e.currentTarget && onCerrar()}
       onClick={(e) => e.target === ref.current && onCerrar()}
       className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-2xl border border-borde bg-fondo p-0 text-texto shadow-tarjeta backdrop:bg-black/40 backdrop:backdrop-blur-[2px]"
     >

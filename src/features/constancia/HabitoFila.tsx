@@ -13,7 +13,8 @@ export function HabitoFila({ item, onEditar }: { item: HabitoConAvance; onEditar
   const registrar = useRegistrarHabito()
   const cantidad = hoy?.cantidad ?? 0
   const cumplido = hoy?.cumplido ?? false
-  const fijar = (n: number) => registrar.mutate({ habitoId: h.id, fecha: hoyISO(), cantidad: Math.max(0, n) })
+  // Máximo 100 por día (límite de la base de datos)
+  const fijar = (n: number) => registrar.mutate({ habitoId: h.id, fecha: hoyISO(), cantidad: Math.min(100, Math.max(0, n)) })
 
   return (
     <li className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-hover">
@@ -34,13 +35,13 @@ export function HabitoFila({ item, onEditar }: { item: HabitoConAvance; onEditar
         </button>
       ) : (
         <div className="flex shrink-0 items-center">
-          <BotonIcono etiqueta={`Restar uno a ${h.nombre}`} className="size-7" disabled={cantidad === 0} onClick={() => fijar(cantidad - 1)}>
+          <BotonIcono etiqueta={`Restar uno a ${h.nombre}`} className="size-7" disabled={cantidad === 0 || registrar.isPending} onClick={() => fijar(cantidad - 1)}>
             <Minus className="size-3.5" />
           </BotonIcono>
           <span className={cn('w-10 text-center text-sm tabular', cumplido && 'font-semibold text-pago-texto')}>
             {cantidad}/{h.meta_diaria}
           </span>
-          <BotonIcono etiqueta={`Sumar uno a ${h.nombre}`} className="size-7" onClick={() => fijar(cantidad + 1)}>
+          <BotonIcono etiqueta={`Sumar uno a ${h.nombre}`} className="size-7" disabled={cantidad >= 100 || registrar.isPending} onClick={() => fijar(cantidad + 1)}>
             <Plus className="size-3.5" />
           </BotonIcono>
         </div>

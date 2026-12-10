@@ -3,11 +3,14 @@ import { deISO } from './fechas'
 
 const moneda = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' })
 const diaMes = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short' })
+const diaMesLargo = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long' })
 const fechaLarga = new Intl.DateTimeFormat('es-MX', { weekday: 'long', day: 'numeric', month: 'long' })
 const mesAnio = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' })
 
 export const formatoMoneda = (n: number) => moneda.format(n)
 export const formatoDiaMes = (f: FechaISO) => diaMes.format(deISO(f))
+/** '2026-12-08' → '8 de diciembre' */
+export const formatoDiaMesLargo = (f: FechaISO) => diaMesLargo.format(deISO(f))
 export const formatoFechaLarga = (f: FechaISO) => mayuscula(fechaLarga.format(deISO(f)))
 export const formatoMesAnio = (anio: number, mes: number) => mayuscula(mesAnio.format(new Date(anio, mes, 1)))
 

@@ -1,6 +1,6 @@
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Cake, ChevronLeft, ChevronRight, Plus } from 'lucide-react'
-import { Boton, BotonIcono, Cargando, EstadoVacio, MensajeError, Panel, Segmentado } from '@/components/ui'
+import { Boton, BotonIcono, Cargando, EstadoVacio, Globo, MensajeError, Panel, Segmentado, type AlineacionGlobo } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { anioMes, diasDeCuadricula, hoyISO, normalizarMes, sumarDias, ajustarDia } from '@/lib/fechas'
 import { formatoDiaMes, formatoFechaLarga, formatoMesAnio } from '@/lib/formato'
@@ -8,6 +8,7 @@ import type { FechaISO } from '@/types/database'
 import { useEnfoquePorEvento } from '@/features/eventos/api'
 import { OcurrenciaFila } from '@/features/eventos/OcurrenciaFila'
 import { CATEGORIAS, ORDEN_CATEGORIAS, type Categoria } from './categorias'
+import { DetalleOcurrencia, textoOcurrencia } from './DetalleOcurrencia'
 import { MarcaCategoria } from './MarcaCategoria'
 import type { Ocurrencia } from './ocurrencias'
 import { useEditorOcurrencias } from './useEditorOcurrencias'
@@ -39,6 +40,12 @@ function pasaFiltro(o: Ocurrencia, f: Filtro): boolean {
 
 const DIAS_SEMANA = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
 const MARCAS_POR_CELDA = 3
+
+/** En las columnas de las orillas el globo se alinea hacia dentro para no salirse de la pantalla. */
+function alineacionDeColumna(indice: number): AlineacionGlobo {
+  const columna = indice % 7
+  return columna < 2 ? 'inicio' : columna > 4 ? 'fin' : 'centro'
+}
 const DIAS_PROXIMOS = 15
 
 export function CalendarioPage() {
@@ -49,11 +56,22 @@ export function CalendarioPage() {
   const dias = useMemo(() => diasDeCuadricula(anio, mes), [anio, mes])
 
   // Un solo rango cubre la cuadrícula y los próximos 15 días
-  const desde = dias[0]!
-  const hasta = [dias[41]!, sumarDias(hoy, DIAS_PROXIMOS)].sort().at(-1)!
+  const manana = sumarDias(hoy, 1)
+  const finProximos = sumarDias(hoy, DIAS_PROXIMOS)
+  const desde = dias[0]! < manana ? dias[0]! : manana
+  const hasta = dias[41]! > finProximos ? dias[41]! : finProximos
   const { mapa, cargando, error } = useOcurrencias(desde, hasta)
   const { data: enfoque } = useEnfoquePorEvento()
   const editor = useEditorOcurrencias()
+  const cuadricula = useRef<HTMLDivElement>(null)
+
+  // Foco itinerante: si el foco está en la cuadrícula, sigue al día elegido,
+  // así el lector de pantalla anuncia cada día al moverse con las flechas
+  useEffect(() => {
+    const raiz = cuadricula.current
+    if (!raiz?.contains(document.activeElement)) return
+    raiz.querySelector<HTMLElement>(`[data-fecha="${seleccion}"]`)?.focus()
+  }, [seleccion])
 
   const delDia = (f: FechaISO) => (mapa.get(f) ?? []).filter((o) => pasaFiltro(o, filtro))
   const proximos = Array.from({ length: DIAS_PROXIMOS }, (_, i) => sumarDias(hoy, i + 1)).flatMap((f) =>
@@ -104,11 +122,11 @@ export function CalendarioPage() {
         {error && <MensajeError error={error} />}
 
         <div
+          ref={cuadricula}
           role="grid"
-          aria-label={`Calendario de ${formatoMesAnio(anio, mes)}. Usa las flechas para moverte.`}
-          tabIndex={0}
+          aria-label={`Calendario de ${formatoMesAnio(anio, mes)}. Usa las flechas para moverte y Enter para agregar.`}
           onKeyDown={teclado}
-          className="rounded-xl focus-visible:outline-2"
+          className="rounded-xl"
         >
           <div role="row" className="grid grid-cols-7 pb-1 text-center text-xs font-medium text-texto-2">
             {DIAS_SEMANA.map((d) => (
@@ -118,7 +136,7 @@ export function CalendarioPage() {
             ))}
           </div>
           <div className="grid grid-cols-7 gap-1">
-            {dias.map((f) => {
+            {dias.map((f, indice) => {
               const lista = delDia(f)
               const fueraDeMes = anioMes(f).mes !== mes
               const esHoy = f === hoy
@@ -129,8 +147,15 @@ export function CalendarioPage() {
                   type="button"
                   role="gridcell"
                   aria-selected={elegido}
-                  aria-label={`${formatoFechaLarga(f)}, ${lista.length ? `${lista.length} elementos` : 'sin elementos'}`}
-                  tabIndex={-1}
+                  aria-label={`${formatoFechaLarga(f)}: ${lista.length ? lista.map(textoOcurrencia).join('; ') : 'sin elementos'}`}
+                  data-fecha={f}
+                  // Solo el día elegido entra en el orden de tabulación
+                  tabIndex={elegido ? 0 : -1}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return
+                    e.preventDefault()
+                    editor.nuevoEvento(f)
+                  }}
                   onClick={() => setSeleccion(f)}
                   onDoubleClick={() => editor.nuevoEvento(f)}
                   className={cn(
@@ -148,9 +173,24 @@ export function CalendarioPage() {
                   </span>
                   <span className="flex flex-wrap items-center gap-1.5">
                     {lista.slice(0, MARCAS_POR_CELDA).map((o) => (
-                      <MarcaCategoria key={o.clave} categoria={o.categoria} className={cn(o.completada && 'opacity-40', '[&>svg]:hidden sm:[&>svg]:block')} />
+                      <Globo key={o.clave} alinear={alineacionDeColumna(indice)} contenido={<DetalleOcurrencia o={o} />}>
+                        <MarcaCategoria categoria={o.categoria} sinTitulo className={cn(o.completada && 'opacity-40', '[&>svg]:hidden sm:[&>svg]:block')} />
+                      </Globo>
                     ))}
-                    {lista.length > MARCAS_POR_CELDA && <span className="text-[11px] text-texto-2">+{lista.length - MARCAS_POR_CELDA}</span>}
+                    {lista.length > MARCAS_POR_CELDA && (
+                      <Globo
+                        alinear={alineacionDeColumna(indice)}
+                        contenido={
+                          <span className="flex flex-col gap-1.5">
+                            {lista.slice(MARCAS_POR_CELDA).map((o) => (
+                              <DetalleOcurrencia key={o.clave} o={o} />
+                            ))}
+                          </span>
+                        }
+                      >
+                        <span className="text-[11px] text-texto-2">+{lista.length - MARCAS_POR_CELDA}</span>
+                      </Globo>
+                    )}
                   </span>
                 </button>
               )

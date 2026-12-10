@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { anioMes, ajustarDia } from '@/lib/fechas'
 import type { FechaISO } from '@/types/database'
+import { useAceptados } from '@/features/compartir/api'
 import { useCumpleanos } from '@/features/cumpleanos/api'
 import { useEventosRango } from '@/features/eventos/api'
 import { useGastosRango, useTarjetas } from '@/features/tarjetas/api'
@@ -16,16 +17,23 @@ export function useOcurrencias(desde: FechaISO, hasta: FechaISO) {
   const cumpleanos = useCumpleanos()
   const tarjetas = useTarjetas()
   const gastos = useGastosRango(desdeGastos, hasta)
+  const compartidos = useAceptados()
 
   const consultas = [eventos, cumpleanos, tarjetas, gastos]
   const mapa = useMemo(
     () =>
       construirOcurrencias(
-        { eventos: eventos.data ?? [], cumpleanos: cumpleanos.data ?? [], tarjetas: tarjetas.data ?? [], gastos: gastos.data ?? [] },
+        {
+          eventos: eventos.data ?? [],
+          cumpleanos: cumpleanos.data ?? [],
+          tarjetas: tarjetas.data ?? [],
+          gastos: gastos.data ?? [],
+          compartidos: compartidos.data ?? [],
+        },
         desde,
         hasta,
       ),
-    [eventos.data, cumpleanos.data, tarjetas.data, gastos.data, desde, hasta],
+    [eventos.data, cumpleanos.data, tarjetas.data, gastos.data, compartidos.data, desde, hasta],
   )
 
   return {
