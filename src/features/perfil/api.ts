@@ -13,7 +13,7 @@ export const PERFIL_POR_DEFECTO: Pick<
   minutos_descanso_corto: 5,
   minutos_descanso_largo: 15,
   sesiones_por_ciclo: 4,
-  hora_avisos: '09:00:00',
+  hora_avisos: '07:00:00',
 }
 
 export function usePerfil() {
