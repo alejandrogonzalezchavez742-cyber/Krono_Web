@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, CreditCard, Pencil, Plus } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { CircleCheck, ChevronLeft, ChevronRight, CreditCard, Pencil, Plus } from 'lucide-react'
 import { useSearchParams } from 'react-router'
 import { Boton, BotonIcono, Cargando, EstadoVacio, Insignia, MensajeError, Panel } from '@/components/ui'
 import { cn } from '@/lib/cn'
@@ -7,6 +7,8 @@ import { diasEntre, hoyISO, sumarDias } from '@/lib/fechas'
 import { formatoDiaMes, formatoMoneda } from '@/lib/formato'
 import type { Gasto, Tarjeta } from '@/types/database'
 import { useGastosRango, useTarjetas } from './api'
+import { AlertaTarjetas } from './AlertaTarjetas'
+import { AvisoDatosSensibles } from './AvisoDatosSensibles'
 import { GastoDialogo } from './GastoDialogo'
 import { desplazarPeriodo, gastosDelPeriodo, periodoQueContiene, totalDe, type Periodo } from './periodos'
 import { TarjetaDialogo } from './TarjetaDialogo'
@@ -23,6 +25,14 @@ export function TarjetasPage() {
   const [editGasto, setEditGasto] = useState<Gasto | null | undefined>(undefined)
   // Periodo elegido, como desplazamiento en meses desde el que contiene la fecha base
   const [desplazamiento, setDesplazamiento] = useState(0)
+  const [guardada, setGuardada] = useState(false)
+
+  // El mensaje de "guardada" se retira solo
+  useEffect(() => {
+    if (!guardada) return
+    const id = window.setTimeout(() => setGuardada(false), 8000)
+    return () => window.clearTimeout(id)
+  }, [guardada])
 
   const lista = tarjetas.data ?? []
   const seleccionada = lista.find((t) => t.id === params.get('tarjeta')) ?? lista[0] ?? null
@@ -54,6 +64,18 @@ export function TarjetasPage() {
         </Boton>
       </header>
       {(tarjetas.error || gastos.error) && <MensajeError error={tarjetas.error ?? gastos.error} />}
+
+      <AlertaTarjetas />
+      <AvisoDatosSensibles titulo="Solo alias, nunca datos de la tarjeta" />
+      {guardada && (
+        <div role="status" className="flex items-start gap-2.5 rounded-xl bg-pago-tinte px-3 py-2.5 text-sm text-pago-texto">
+          <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <p>
+            <strong className="font-semibold">Tarjeta guardada.</strong> Recuerda: Krono nunca te pedirá el número completo, el CVV, el NIP ni la
+            fecha de vencimiento. Si alguien te los pide en nombre de Krono, no los compartas.
+          </p>
+        </div>
+      )}
 
       {!lista.length ? (
         <Panel>
@@ -139,7 +161,12 @@ export function TarjetasPage() {
         </div>
       )}
 
-      <TarjetaDialogo abierto={editTarjeta !== undefined} tarjeta={editTarjeta} onCerrar={() => setEditTarjeta(undefined)} />
+      <TarjetaDialogo
+        abierto={editTarjeta !== undefined}
+        tarjeta={editTarjeta}
+        onCerrar={() => setEditTarjeta(undefined)}
+        onGuardada={() => setGuardada(true)}
+      />
       <GastoDialogo abierto={editGasto !== undefined} gasto={editGasto} tarjetas={lista} tarjetaId={seleccionada?.id} onCerrar={() => setEditGasto(undefined)} />
     </div>
   )

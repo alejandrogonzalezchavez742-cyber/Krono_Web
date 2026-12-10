@@ -59,6 +59,7 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Cada tarjeta guarda su **día de corte** y su fecha límite de pago, ya sea por **días de gracia** o por un **día fijo** del mes.
 - Gastos individuales. Un monto negativo cuenta como **devolución**.
 - Total del periodo, con navegación entre periodos.
+- **Sin datos sensibles.** Cada tarjeta se guarda solo con un alias ("BBVA Azul", "Visa terminación 1234"). Al abrir Tarjetas aparece una alerta, el formulario lo recuerda en todo momento, y al guardar se bloquean números de tarjeta, CVV/NIP y fechas de vencimiento. La base de datos aplica la misma regla (`chk_tarjetas_sin_datos_sensibles`).
 
 ### Directorio
 - Contactos en 4 categorías: Trabajo, Casa, Amigos y Generales.

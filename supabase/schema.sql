@@ -266,6 +266,17 @@ create table if not exists public.tarjetas (
     constraint uq_tarjetas_id_user unique (id, user_id)
 );
 
+-- Krono solo guarda un alias de la tarjeta ("BBVA Azul", "Visa terminación 1234").
+-- Rechaza en nombre y notas: 5+ dígitos seguidos (aunque lleven espacios,
+-- puntos o guiones), fechas de vencimiento tipo 08/27 y palabras como CVV o NIP.
+-- La app hace la misma revisión antes de enviar (src/features/tarjetas/datosSensibles.ts).
+alter table public.tarjetas drop constraint if exists chk_tarjetas_sin_datos_sensibles;
+alter table public.tarjetas add constraint chk_tarjetas_sin_datos_sensibles check (
+    (nombre || ' ' || coalesce(notas, '')) !~ '[0-9]([[:space:].-]?[0-9]){4,}'
+    and (nombre || ' ' || coalesce(notas, '')) !~ '(^|[^0-9])(0[1-9]|1[0-2]) ?[/-] ?([0-9]{4}|[0-9]{2})([^0-9]|$)'
+    and (nombre || ' ' || coalesce(notas, '')) !~* '\m(cvv|cvc|cv2|nip|pin|password|token)\M'
+) not valid;
+
 drop trigger if exists trg_tarjetas_actualizado on public.tarjetas;
 create trigger trg_tarjetas_actualizado
     before update on public.tarjetas
