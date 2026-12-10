@@ -82,7 +82,7 @@ create table if not exists public.perfiles (
     -- Zona horaria con la que se agrupan por día las sesiones de enfoque
     zona_horaria            text        not null default 'America/Mexico_City',
     -- A partir de esta hora se avisan cumpleaños, cortes y pagos del día
-    hora_avisos             time        not null default '09:00',
+    hora_avisos             time        not null default '07:00',
     minutos_enfoque         smallint    not null default 25 check (minutos_enfoque between 1 and 180),
     minutos_descanso_corto  smallint    not null default 5  check (minutos_descanso_corto between 1 and 60),
     minutos_descanso_largo  smallint    not null default 15 check (minutos_descanso_largo between 1 and 90),
@@ -198,6 +198,11 @@ begin
     -- Las juntas no viven en tableros
     if new.tipo = 'junta' then
         new.tablero_id := null;
+    end if;
+    -- Si cambia la fecha u hora límite, sus avisos vuelven a sonar
+    if tg_op = 'UPDATE' and (new.fecha, new.hora) is distinct from (old.fecha, old.hora) then
+        new.alarma_notificada_en := null;
+        new.aviso_previo_en := null;
     end if;
     return new;
 end;
@@ -489,6 +494,8 @@ alter table public.eventos add column if not exists tablero_id uuid;
 alter table public.eventos add column if not exists oculta boolean not null default false;
 -- El enfoque es opcional: solo las tareas con esta casilla lo muestran
 alter table public.eventos add column if not exists con_enfoque boolean not null default false;
+-- Cuándo se mandó el aviso de "faltan 15 minutos" (se reinicia al cambiar la hora)
+alter table public.eventos add column if not exists aviso_previo_en timestamptz;
 -- Los Pomodoros estimados ya no se usan
 alter table public.eventos drop column if exists pomodoros_estimados;
 
@@ -1641,4 +1648,470 @@ begin
     perform cron.schedule('krono-vaciar-papelera', '17 3 * * *', 'select public.vaciar_papelera()');
 exception when others then
     raise notice 'pg_cron no está disponible (%): la papelera se vaciará desde la app', sqlerrm;
+end $$;
+
+
+-- =====================================================================
+--  RECORDATORIOS DE TARJETAS: 3 días antes del corte y de la fecha
+--  límite de pago llega un aviso a la campana (y como notificación del
+--  navegador). Les llega al dueño y a quien tenga la tarjeta compartida
+--  (con el monto solo si se lo compartieron). Lo envía pg_cron cada hora,
+--  a partir de la hora de avisos de cada persona, en su zona horaria.
+-- =====================================================================
+
+alter type public.tipo_aviso add value if not exists 'corte_proximo';
+alter type public.tipo_aviso add value if not exists 'pago_proximo';
+
+-- Qué recordatorio ya se mandó a quién, para no repetirlo
+create table if not exists public.recordatorios_tarjeta (
+    user_id     uuid        not null references auth.users (id) on delete cascade,
+    tarjeta_id  uuid        not null references public.tarjetas (id) on delete cascade,
+    tipo        text        not null check (tipo in ('corte', 'pago')),
+    fecha       date        not null,
+    enviado_en  timestamptz not null default now(),
+    primary key (user_id, tarjeta_id, tipo, fecha)
+);
+-- Solo la usa el servidor: con RLS y sin políticas, nadie la lee por la API
+alter table public.recordatorios_tarjeta enable row level security;
+
+-- Las mismas reglas que src/features/tarjetas/periodos.ts
+create or replace function public.corte_en(p_dia int, p_mes date)
+returns date
+language sql
+immutable
+set search_path = ''
+as $$
+    -- p_mes: cualquier día del mes; 29-31 se ajustan al último día de los meses cortos
+    select (date_trunc('month', p_mes)::date
+            + (least(p_dia, extract(day from date_trunc('month', p_mes) + interval '1 month - 1 day')::int) - 1));
+$$;
+
+create or replace function public.pago_de_corte(p_tarjeta public.tarjetas, p_corte date)
+returns date
+language sql
+immutable
+set search_path = ''
+as $$
+    select case
+        when p_tarjeta.dias_gracia is not null then p_corte + p_tarjeta.dias_gracia
+        else public.corte_en(
+            p_tarjeta.dia_limite_pago,
+            (p_corte + case when p_tarjeta.dia_limite_pago <= p_tarjeta.dia_corte then interval '1 month' else interval '0' end)::date)
+    end;
+$$;
+
+create or replace function public.avisar_tarjetas()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    r          record;
+    v_hoy      date;
+    v_corte    date;
+    v_anterior date;
+    v_pago     date;
+    v_dias     int;
+    v_monto    numeric;
+    v_cuando   text;
+    v_total    text;
+    v_meses    text[] := array['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+    v_enviados int := 0;
+    v_es_hora  boolean;
+    k          int;
+begin
+    for r in
+        -- Mis tarjetas, y las que me compartieron y acepté
+        select t, t.user_id as uid, true as con_monto, null::uuid as compartido, '' as de
+        from public.tarjetas t
+        where t.activa
+        union all
+        select t, c.destinatario_id, c.incluir_monto, c.id, ' (de ' || c.propietario_nombre || ')'
+        from public.compartidos c
+        join public.tarjetas t on t.id = c.recurso_id
+        where c.tipo::text = 'tarjeta' and c.estado = 'aceptado' and t.activa
+    loop
+        -- Fecha y hora locales de quien recibe el aviso; antes de su hora de avisos, nada
+        v_hoy := null;
+        select (now() at time zone p.zona_horaria)::date,
+               (now() at time zone p.zona_horaria)::time >= p.hora_avisos
+        into v_hoy, v_es_hora
+        from public.perfiles p where p.id = r.uid;
+        continue when v_hoy is null or not v_es_hora;
+
+        -- Próximo corte (hoy o después)
+        v_corte := public.corte_en((r.t).dia_corte, v_hoy);
+        if v_corte < v_hoy then
+            v_corte := public.corte_en((r.t).dia_corte, (v_hoy + interval '1 month')::date);
+        end if;
+
+        -- Corte en los próximos 3 días
+        v_dias := v_corte - v_hoy;
+        if v_dias <= 3 then
+            v_anterior := public.corte_en((r.t).dia_corte, (v_corte - interval '1 month')::date);
+            select coalesce(sum(monto), 0) into v_monto from public.gastos
+            where tarjeta_id = (r.t).id and fecha > v_anterior and fecha <= v_corte;
+            v_cuando := case v_dias when 0 then 'es hoy' when 1 then 'es mañana' else 'es en ' || v_dias || ' días' end;
+            -- Sin gastos registrados no se muestra "$0.00"
+            v_total := case when r.con_monto and v_monto <> 0 then '. Llevas ' || to_char(v_monto, 'FM$999,999,990.00') || ' en este periodo' else '' end;
+            insert into public.recordatorios_tarjeta (user_id, tarjeta_id, tipo, fecha)
+            values (r.uid, (r.t).id, 'corte', v_corte)
+            on conflict do nothing;
+            if found then
+                perform public.crear_aviso(r.uid, 'corte_proximo'::text::public.tipo_aviso,
+                    'El corte de ' || (r.t).nombre || r.de || ' ' || v_cuando
+                        || ' (' || extract(day from v_corte) || ' ' || v_meses[extract(month from v_corte)] || ')' || v_total || '.',
+                    r.compartido);
+                v_enviados := v_enviados + 1;
+            end if;
+        end if;
+
+        -- Fecha límite de pago en los próximos 3 días (puede venir de un corte de hasta 3 meses atrás)
+        for k in 0..3 loop
+            v_anterior := public.corte_en((r.t).dia_corte, (v_corte - make_interval(months => k))::date);
+            continue when v_anterior >= v_hoy;  -- ese corte aún no llega
+            v_pago := public.pago_de_corte(r.t, v_anterior);
+            v_dias := v_pago - v_hoy;
+            continue when v_dias < 0 or v_dias > 3;
+            select coalesce(sum(monto), 0) into v_monto from public.gastos
+            where tarjeta_id = (r.t).id
+              and fecha > public.corte_en((r.t).dia_corte, (v_anterior - interval '1 month')::date)
+              and fecha <= v_anterior;
+            v_cuando := case v_dias when 0 then 'hoy es el último día para pagar' when 1 then 'mañana es el último día para pagar'
+                        else 'quedan ' || v_dias || ' días para pagar' end;
+            v_total := case when r.con_monto and v_monto <> 0 then ': ' || to_char(v_monto, 'FM$999,999,990.00') else '' end;
+            insert into public.recordatorios_tarjeta (user_id, tarjeta_id, tipo, fecha)
+            values (r.uid, (r.t).id, 'pago', v_pago)
+            on conflict do nothing;
+            if found then
+                perform public.crear_aviso(r.uid, 'pago_proximo'::text::public.tipo_aviso,
+                    (r.t).nombre || r.de || ': ' || v_cuando
+                        || ' (' || extract(day from v_pago) || ' ' || v_meses[extract(month from v_pago)] || ')' || v_total || '.',
+                    r.compartido);
+                v_enviados := v_enviados + 1;
+            end if;
+        end loop;
+    end loop;
+
+    -- Lo enviado hace más de un año ya no hace falta
+    delete from public.recordatorios_tarjeta where enviado_en < now() - interval '400 days';
+    return v_enviados;
+end;
+$$;
+
+revoke execute on function public.avisar_tarjetas() from public, anon, authenticated;
+
+do $$
+begin
+    perform cron.schedule('krono-avisar-tarjetas', '5 * * * *', 'select public.avisar_tarjetas()');
+exception when others then
+    raise notice 'pg_cron no está disponible (%): los recordatorios de tarjetas no se enviarán solos', sqlerrm;
+end $$;
+
+
+-- =====================================================================
+--  AVISOS DE HORA LÍMITE: cuando llega la hora de una tarea o junta con
+--  "Avisarme" activo, el servidor deja el aviso en la campana aunque
+--  Krono esté cerrado. Si Krono está abierto, la app avisa primero (con
+--  sonido) y marca la alarma, así que no se repite.
+-- =====================================================================
+
+alter type public.tipo_aviso add value if not exists 'tarea_vence';
+alter type public.tipo_aviso add value if not exists 'tarea_por_vencer';
+alter type public.tipo_aviso add value if not exists 'resumen_dia';
+
+create or replace function public.avisar_vencimientos()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    r          record;
+    v_meses    text[] := array['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+    v_enviados int := 0;
+    v_min      int;
+begin
+    -- 15 minutos antes (o lo que falte, si se creó con menos margen)
+    for r in
+        update public.eventos e
+        set aviso_previo_en = now()
+        from public.perfiles p
+        where p.id = e.user_id
+          and e.alarma_activa and e.aviso_previo_en is null and e.alarma_notificada_en is null
+          and e.estado <> 'completada'
+          and e.fecha is not null and e.hora is not null
+          and now() >= (e.fecha + e.hora) at time zone p.zona_horaria - interval '15 minutes'
+          and now() <  (e.fecha + e.hora) at time zone p.zona_horaria
+          and not exists (select 1 from public.tableros b where b.id = e.tablero_id and b.eliminado_en is not null)
+        returning e.user_id, e.tipo, e.titulo, e.hora,
+                  (e.fecha + e.hora) at time zone p.zona_horaria as cuando
+    loop
+        v_min := greatest(1, ceil(extract(epoch from r.cuando - now()) / 60))::int;
+        perform public.crear_aviso(r.user_id, 'tarea_por_vencer'::text::public.tipo_aviso,
+            case when r.tipo = 'junta' then '«' || r.titulo || '» empieza en ' else 'Faltan ' end
+                || v_min || ' min' || case when r.tipo = 'junta' then '' else ' para la hora límite de «' || r.titulo || '»' end
+                || ' (' || to_char(r.hora, 'HH24:MI') || ')',
+            null);
+        v_enviados := v_enviados + 1;
+    end loop;
+
+    -- Al llegar la hora
+    for r in
+        update public.eventos e
+        set alarma_notificada_en = now()
+        from public.perfiles p
+        where p.id = e.user_id
+          and e.alarma_activa and e.alarma_notificada_en is null
+          and e.estado <> 'completada'
+          and e.fecha is not null and e.hora is not null
+          and (e.fecha + e.hora) at time zone p.zona_horaria <= now()
+          -- Las de un tablero en la papelera no avisan
+          and not exists (select 1 from public.tableros b where b.id = e.tablero_id and b.eliminado_en is not null)
+        returning e.user_id, e.tipo, e.titulo, e.fecha, e.hora,
+                  (e.fecha + e.hora) at time zone p.zona_horaria as cuando
+    loop
+        -- Lo que venció hace más de un día solo se marca, sin avisar
+        continue when r.cuando < now() - interval '1 day';
+        perform public.crear_aviso(r.user_id, 'tarea_vence'::text::public.tipo_aviso,
+            case when r.tipo = 'junta' then 'Es hora de «' || r.titulo || '»'
+                 else 'Llegó la hora límite de «' || r.titulo || '»' end
+                || ' (' || extract(day from r.fecha) || ' ' || v_meses[extract(month from r.fecha)]
+                || ', ' || to_char(r.hora, 'HH24:MI') || ')',
+            null);
+        v_enviados := v_enviados + 1;
+    end loop;
+    return v_enviados;
+end;
+$$;
+
+revoke execute on function public.avisar_vencimientos() from public, anon, authenticated;
+
+do $$
+begin
+    -- Cada minuto: el aviso de 15 minutos antes y la hora límite no pueden esperar
+    perform cron.schedule('krono-avisar-vencimientos', '* * * * *', 'select public.avisar_vencimientos()');
+exception when others then
+    raise notice 'pg_cron no está disponible (%): las horas límite solo avisarán con Krono abierto', sqlerrm;
+end $$;
+
+
+-- =====================================================================
+--  RESUMEN DEL DÍA: a la hora de avisos de cada persona (7:00 por
+--  defecto, en su zona horaria) llega un aviso con lo que vence hoy,
+--  las juntas, los cumpleaños y lo que quedó vencido sin terminar.
+-- =====================================================================
+
+alter table public.perfiles add column if not exists ultimo_resumen date;
+
+-- Quienes conservaban el valor anterior por defecto (9:00) pasan a las 7:00
+alter table public.perfiles alter column hora_avisos set default '07:00';
+update public.perfiles set hora_avisos = '07:00' where hora_avisos = '09:00';
+
+create or replace function public.avisar_resumen_diario()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    p          record;
+    v_hoy      date;
+    v_lista    text[];
+    v_total    int;
+    v_vencidas int;
+    v_cumple   text[];
+    v_texto    text;
+    v_enviados int := 0;
+begin
+    for p in
+        select id, zona_horaria from public.perfiles
+        where (now() at time zone zona_horaria)::time >= hora_avisos
+          and (ultimo_resumen is null or ultimo_resumen < (now() at time zone zona_horaria)::date)
+    loop
+        v_hoy := (now() at time zone p.zona_horaria)::date;
+        -- Se marca aunque no haya nada: un resumen por día como máximo
+        update public.perfiles set ultimo_resumen = v_hoy where id = p.id;
+
+        select array_agg(case when e.tipo = 'junta' then 'junta ' else '' end || '«' || e.titulo || '»'
+                         || coalesce(' ' || to_char(e.hora, 'HH24:MI'), '') order by e.hora nulls last),
+               count(*)
+        into v_lista, v_total
+        from public.eventos e
+        where e.user_id = p.id and e.fecha = v_hoy and e.estado <> 'completada'
+          and not exists (select 1 from public.tableros b where b.id = e.tablero_id and b.eliminado_en is not null);
+
+        select count(*) into v_vencidas
+        from public.eventos e
+        where e.user_id = p.id and e.tipo = 'tarea' and e.fecha < v_hoy and e.estado <> 'completada'
+          and not exists (select 1 from public.tableros b where b.id = e.tablero_id and b.eliminado_en is not null);
+
+        -- Cumpleaños de hoy (el 29 de febrero se celebra el 28 en años no bisiestos)
+        select array_agg(c.nombre order by c.nombre) into v_cumple
+        from public.cumpleanos c
+        where extract(month from c.fecha_nacimiento) = extract(month from v_hoy)
+          and (extract(day from c.fecha_nacimiento) = extract(day from v_hoy)
+               or (extract(month from c.fecha_nacimiento) = 2 and extract(day from c.fecha_nacimiento) = 29
+                   and extract(day from v_hoy) = 28
+                   and extract(day from (date_trunc('month', v_hoy) + interval '1 month - 1 day')) = 28))
+          and c.user_id = p.id;
+
+        continue when coalesce(v_total, 0) = 0 and v_vencidas = 0 and v_cumple is null;
+
+        v_texto := 'Buenos días. ';
+        if v_total > 0 then
+            v_texto := v_texto || 'Hoy: ' || array_to_string(v_lista[1:3], ', ')
+                || case when v_total > 3 then ' y ' || (v_total - 3) || ' más' else '' end || '. ';
+        else
+            v_texto := v_texto || 'Hoy no vence nada. ';
+        end if;
+        if v_cumple is not null then
+            v_texto := v_texto || 'Cumpleaños de ' || array_to_string(v_cumple, ', ') || '. ';
+        end if;
+        if v_vencidas > 0 then
+            v_texto := v_texto || v_vencidas || case when v_vencidas = 1 then ' tarea vencida sigue pendiente.' else ' tareas vencidas siguen pendientes.' end;
+        end if;
+
+        perform public.crear_aviso(p.id, 'resumen_dia'::text::public.tipo_aviso, btrim(v_texto), null);
+        v_enviados := v_enviados + 1;
+    end loop;
+    return v_enviados;
+end;
+$$;
+
+revoke execute on function public.avisar_resumen_diario() from public, anon, authenticated;
+
+do $$
+begin
+    perform cron.schedule('krono-resumen-diario', '*/5 * * * *', 'select public.avisar_resumen_diario()');
+exception when others then
+    raise notice 'pg_cron no está disponible (%): no habrá resumen diario', sqlerrm;
+end $$;
+
+
+-- =====================================================================
+--  AVISOS POR CORREO (una sola cuenta)
+--  Los avisos de la cuenta cuyo correo está en el Vault como
+--  'krono_correo_destino' también se mandan por correo, con Gmail, desde
+--  la Edge Function 'enviar-correos'. La contraseña de Gmail solo vive en
+--  los secretos de las Edge Functions; aquí no aparece.
+--
+--  Configuración (una vez, fuera del repositorio):
+--    select vault.create_secret('<correo>', 'krono_correo_destino');
+--    select vault.create_secret('https://<proyecto>.supabase.co/functions/v1/enviar-correos', 'krono_url_correos');
+--    select vault.create_secret('<llave publishable del proyecto>', 'krono_llave_publica');
+--  El token que protege la función se genera solo, abajo.
+-- =====================================================================
+
+alter table public.avisos add column if not exists correo_enviado_en timestamptz;
+
+-- Valor de un secreto del Vault (null si no existe o no hay Vault)
+create or replace function public.secreto_krono(p_nombre text)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    v text;
+begin
+    execute 'select decrypted_secret from vault.decrypted_secrets where name = $1 limit 1' into v using p_nombre;
+    return v;
+exception when others then
+    return null;
+end;
+$$;
+
+-- ¿El token que mandó quien llama es el del Vault?
+create or replace function public.validar_token_correos(p_token text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select p_token is not null and length(p_token) >= 32
+       and p_token = public.secreto_krono('krono_token_correos');
+$$;
+
+-- Avisos de las últimas 2 horas de la cuenta destino que aún no salen por correo
+create or replace function public.avisos_para_correo()
+returns table (id uuid, tipo text, texto text, creado_en timestamptz, correo text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select a.id, a.tipo::text, a.texto, a.creado_en, u.email
+    from public.avisos a
+    join auth.users u on u.id = a.user_id
+    where lower(u.email) = lower(public.secreto_krono('krono_correo_destino'))
+      and a.correo_enviado_en is null
+      and a.creado_en > now() - interval '2 hours'
+    order by a.creado_en
+    limit 20;
+$$;
+
+create or replace function public.marcar_avisos_enviados(p_ids uuid[])
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+    update public.avisos set correo_enviado_en = now()
+    where id = any (p_ids) and correo_enviado_en is null;
+$$;
+
+-- Solo las usa la Edge Function con la llave de servicio; nadie más
+revoke execute on function public.secreto_krono(text) from public, anon, authenticated;
+revoke execute on function public.validar_token_correos(text) from public, anon, authenticated;
+revoke execute on function public.avisos_para_correo() from public, anon, authenticated;
+revoke execute on function public.marcar_avisos_enviados(uuid[]) from public, anon, authenticated;
+do $$
+begin
+    grant execute on function public.validar_token_correos(text) to service_role;
+    grant execute on function public.avisos_para_correo() to service_role;
+    grant execute on function public.marcar_avisos_enviados(uuid[]) to service_role;
+exception when undefined_object then
+    raise notice 'Sin rol service_role (base local de pruebas)';
+end $$;
+
+-- Llama a la Edge Function solo si hay algo pendiente
+create or replace function public.disparar_correos()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_url   text := public.secreto_krono('krono_url_correos');
+    v_token text := public.secreto_krono('krono_token_correos');
+    -- La puerta de Supabase exige una llave en cada llamada; basta la pública
+    v_llave text := public.secreto_krono('krono_llave_publica');
+begin
+    if v_url is null or v_token is null or not exists (select 1 from public.avisos_para_correo()) then
+        return;
+    end if;
+    execute 'select net.http_post(url := $1, headers := $2, body := $3, timeout_milliseconds := 20000)'
+    using v_url,
+          jsonb_build_object('Content-Type', 'application/json', 'x-krono-token', v_token)
+              || case when v_llave is not null then jsonb_build_object('apikey', v_llave) else '{}'::jsonb end,
+          '{}'::jsonb;
+end;
+$$;
+
+revoke execute on function public.disparar_correos() from public, anon, authenticated;
+
+do $$
+begin
+    create extension if not exists pg_net with schema extensions;
+    -- Token aleatorio de 64 caracteres; se crea una vez y nunca sale del Vault
+    if public.secreto_krono('krono_token_correos') is null then
+        perform vault.create_secret(encode(extensions.gen_random_bytes(32), 'hex'), 'krono_token_correos');
+    end if;
+    perform cron.schedule('krono-enviar-correos', '* * * * *', 'select public.disparar_correos()');
+exception when others then
+    raise notice 'Correos no configurados (%): faltan pg_net, Vault o pg_cron', sqlerrm;
 end $$;

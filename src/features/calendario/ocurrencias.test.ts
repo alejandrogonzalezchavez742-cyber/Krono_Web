@@ -6,7 +6,7 @@ const base = { user_id: 'u', creado_en: '', actualizado_en: '' }
 
 const evento = (o: Partial<Evento>): Evento => ({
   ...base, id: crypto.randomUUID(), tipo: 'tarea', titulo: 'x', notas: null, fecha: '2026-12-09', hora: null, contexto: null,
-  prioridad: 'media', estado: 'por_hacer', completada_en: null, tablero_id: 'b1', oculta: false, con_enfoque: false, alarma_activa: false, alarma_notificada_en: null, ...o,
+  prioridad: 'media', estado: 'por_hacer', completada_en: null, tablero_id: 'b1', oculta: false, con_enfoque: false, alarma_activa: false, alarma_notificada_en: null, aviso_previo_en: null, ...o,
 })
 
 const tarjeta: Tarjeta = {

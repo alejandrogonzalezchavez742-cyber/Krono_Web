@@ -35,7 +35,8 @@ function Formulario({ abierto, onCerrar, evento, fechaInicial, estadoInicial = '
   const [estado, setEstado] = useState<EstadoEvento>(evento?.estado ?? estadoInicial)
   const [tableroElegido, setTableroElegido] = useState(evento?.tablero_id ?? tableroInicial ?? '')
   const [conEnfoque, setConEnfoque] = useState(evento?.con_enfoque ?? false)
-  const [alarma, setAlarma] = useState(evento?.alarma_activa ?? false)
+  // Toda tarea tiene hora límite: por defecto avisa al llegar
+  const [alarma, setAlarma] = useState(evento?.alarma_activa ?? true)
   const [preparando, setPreparando] = useState(false)
   const guardar = useGuardarEvento()
   const eliminar = useEliminarEvento()
