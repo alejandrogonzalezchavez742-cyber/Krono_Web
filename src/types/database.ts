@@ -25,6 +25,11 @@ export type TipoAviso =
   | 'nota_nueva'
   | 'enfoque_terminado'
   | 'tarea_movida'
+  | 'corte_proximo'
+  | 'pago_proximo'
+  | 'tarea_vence'
+  | 'tarea_por_vencer'
+  | 'resumen_dia'
 
 /** Fecha sin hora, 'YYYY-MM-DD'. */
 export type FechaISO = string
@@ -42,6 +47,8 @@ export type Perfil = {
   minutos_descanso_corto: number
   minutos_descanso_largo: number
   sesiones_por_ciclo: number
+  /** Día del último resumen matutino enviado */
+  ultimo_resumen: FechaISO | null
   creado_en: Timestamp
   actualizado_en: Timestamp
 }
@@ -95,6 +102,8 @@ export type Evento = {
   con_enfoque: boolean
   alarma_activa: boolean
   alarma_notificada_en: Timestamp | null
+  /** Cuándo se avisó "faltan 15 minutos" */
+  aviso_previo_en: Timestamp | null
   creado_en: Timestamp
   actualizado_en: Timestamp
 }
@@ -329,6 +338,7 @@ export type Database = {
         | 'completada_en'
         | 'alarma_activa'
         | 'alarma_notificada_en'
+        | 'aviso_previo_en'
       >
       contactos: TablaUsuario<Contacto, 'categoria' | 'notas'>
       cumpleanos: TablaUsuario<

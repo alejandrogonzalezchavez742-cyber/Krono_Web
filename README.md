@@ -274,6 +274,17 @@ npx supabase gen types typescript --project-id <id-del-proyecto> > src/types/dat
 
 ---
 
+### Avisos por correo (opcional, una sola cuenta)
+
+Los avisos de la campana (15 minutos antes, hora límite, resumen de las 7:00, cortes y pagos) se pueden mandar por correo a **una sola cuenta**, con Gmail:
+
+1. En la cuenta de Google que enviará: activa la verificación en 2 pasos y crea una **contraseña de aplicación** en <https://myaccount.google.com/apppasswords>.
+2. Supabase → **Edge Functions** → **Secrets**: `GMAIL_USUARIO`, `GMAIL_CONTRASENA_APP` y `CORREO_DESTINO`. La contraseña **nunca** va en el código ni en la base de datos.
+3. Despliega `supabase/functions/enviar-correos` con **Verify JWT desactivado**: la protege un token aleatorio que la base guarda en el Vault (`krono_token_correos`) y que nunca sale de ahí.
+4. Guarda en el Vault el correo destino (`krono_correo_destino`) y la URL de la función (`krono_url_correos`).
+
+pg_cron llama a la función cada minuto, solo si hay avisos pendientes de esa cuenta. El destinatario es fijo: la función no acepta direcciones ni textos de fuera.
+
 ## Scripts
 
 | Comando | Qué hace |

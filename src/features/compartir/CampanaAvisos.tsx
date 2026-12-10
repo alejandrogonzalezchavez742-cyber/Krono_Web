@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bell, Check, MessageSquare, MoveRight, Share2, Timer, X } from 'lucide-react'
+import { AlarmClock, Banknote, Bell, Check, CreditCard, Hourglass, Sunrise, MessageSquare, MoveRight, Share2, Timer, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { cn } from '@/lib/cn'
 import { notificar } from '@/lib/notificaciones'
-import type { TipoAviso } from '@/types/database'
+import type { Aviso, TipoAviso } from '@/types/database'
 import { useAvisos, useMarcarAvisosLeidos } from './api'
 
 const ICONO: Record<TipoAviso, typeof Bell> = {
@@ -14,6 +14,21 @@ const ICONO: Record<TipoAviso, typeof Bell> = {
   nota_nueva: MessageSquare,
   enfoque_terminado: Timer,
   tarea_movida: MoveRight,
+  corte_proximo: CreditCard,
+  pago_proximo: Banknote,
+  tarea_vence: AlarmClock,
+  tarea_por_vencer: Hourglass,
+  resumen_dia: Sunrise,
+}
+
+/** A dónde lleva cada aviso al pulsarlo. */
+function destinoDe(a: Aviso): string {
+  if (a.tipo === 'tarea_movida') return '/tablero'
+  if (a.tipo === 'tarea_vence' || a.tipo === 'tarea_por_vencer') return a.texto.startsWith('Faltan') || a.texto.startsWith('Llegó') ? '/tablero' : '/calendario'
+  if (a.tipo === 'resumen_dia') return '/'
+  // Recordatorio de una tarjeta mía: a Tarjetas; de una compartida: al calendario
+  if (a.tipo === 'corte_proximo' || a.tipo === 'pago_proximo') return a.compartido_id ? '/calendario' : '/tarjetas'
+  return '/compartido'
 }
 
 const cuando = new Intl.RelativeTimeFormat('es-MX', { numeric: 'auto' })
@@ -110,8 +125,7 @@ export function CampanaAvisos() {
                       type="button"
                       onClick={() => {
                         setAbierto(false)
-                        // Si movieron una tarjeta de mi tablero, lo abro; lo demás está en Compartido
-                        void navegar(a.tipo === 'tarea_movida' ? '/tablero' : '/compartido')
+                        void navegar(destinoDe(a))
                       }}
                       className={cn('flex w-full items-start gap-3 px-4 py-2.5 text-left hover:bg-hover', !a.leido && 'bg-seleccion/60')}
                     >
