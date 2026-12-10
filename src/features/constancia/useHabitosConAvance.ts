@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { diaSemana, hoyISO, sumarDias } from '@/lib/fechas'
+import { aISO, diaSemana, hoyISO, sumarDias } from '@/lib/fechas'
 import type { AvanceHabito, Habito } from '@/types/database'
 import { DIAS_HISTORIAL, useAvanceHabitos, useHabitos } from './api'
 import { calcularRacha, type Racha } from './racha'
@@ -24,7 +24,8 @@ export function useHabitosConAvance() {
     return (habitos.data ?? []).map((h) => {
       const propios = (avance.data ?? []).filter((a) => a.habito_id === h.id)
       const cumplidos = new Set(propios.filter((a) => a.cumplido).map((a) => a.fecha))
-      const creado = h.creado_en.slice(0, 10)
+      // En hora local: un hábito creado a las 19:00 en México es de ese día, no del siguiente en UTC
+      const creado = aISO(new Date(h.creado_en))
       return {
         habito: h,
         hoy: propios.find((a) => a.fecha === hoy) ?? null,

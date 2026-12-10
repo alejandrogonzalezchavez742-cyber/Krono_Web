@@ -8,5 +8,11 @@ export async function pedirPermisoNotificaciones(): Promise<boolean> {
 
 export function notificar(titulo: string, cuerpo?: string, etiqueta?: string) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return
-  new Notification(titulo, { body: cuerpo, tag: etiqueta, icon: '/favicon.svg' })
+  const opciones = { body: cuerpo, tag: etiqueta, icon: '/favicon.svg' }
+  try {
+    new Notification(titulo, opciones)
+  } catch {
+    // Chrome en Android solo permite notificar desde un service worker
+    void navigator.serviceWorker?.getRegistration().then((r) => r?.showNotification(titulo, opciones)).catch(() => {})
+  }
 }

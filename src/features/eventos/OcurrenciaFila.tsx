@@ -23,9 +23,16 @@ interface Props {
  */
 export function OcurrenciaFila({ o, enfoque, onAbrir, conFecha }: Props) {
   const cambiar = useCambiarEstado()
-  const { enfocarEnEvento } = useEnfoque()
+  const { enfocarEnEvento, enfocarEnCompartido } = useEnfoque()
   const navegar = useNavigate()
   const evento = o.origen.tipo === 'evento' ? o.origen.evento : null
+  // Tarea suelta que me compartieron, o tarjeta con enfoque de un tablero compartido
+  const recibido = o.origen.tipo === 'compartido' ? o.origen.recibido : null
+  const tareaDeTablero =
+    o.origen.tipo === 'compartido' && recibido?.tipo === 'tablero' && recibido.datos && !recibido.datos.terminado
+      ? recibido.datos.tareas.find((t) => t.id === (o.origen as { tareaId?: string }).tareaId && t.con_enfoque)
+      : undefined
+  const tareaCompartida = recibido && (recibido.tipo === 'evento' || tareaDeTablero) ? recibido : null
 
   return (
     <li className="group flex items-center gap-2 rounded-xl px-2 py-2 hover:bg-hover">
@@ -53,22 +60,32 @@ export function OcurrenciaFila({ o, enfoque, onAbrir, conFecha }: Props) {
             <span className={cn('truncate text-sm font-medium', o.completada && 'text-texto-3 line-through')}>{o.titulo}</span>
             {o.prioritaria && !o.completada && <Insignia tono="tarea">★ Prioritaria</Insignia>}
             {o.etiqueta && <Insignia tono="junta">{o.etiqueta}</Insignia>}
+            {o.de && <Insignia tono="acento">De {o.de}</Insignia>}
           </span>
           <span className="flex flex-wrap gap-x-2 text-xs text-texto-2">
             {conFecha && <span>{conFecha}</span>}
             {o.hora && <span className="tabular">{formatoHora(o.hora)}</span>}
             {o.monto != null && <span className="tabular font-medium text-texto">{formatoMoneda(o.monto)}</span>}
             {o.detalle && <span className="truncate">{o.detalle}</span>}
-            {enfoque && enfoque.segundos > 0 && (
-              <span className="text-acento-texto">
-                {enfoque.pomodoros}
-                {evento?.pomodoros_estimados ? `/${evento.pomodoros_estimados}` : ''} Pomodoros · {formatoDuracion(enfoque.segundos)}
-              </span>
+            {evento?.con_enfoque && enfoque && enfoque.segundos > 0 && (
+              <span className="text-acento-texto">{formatoDuracion(enfoque.segundos)} de enfoque</span>
             )}
           </span>
         </span>
       </button>
-      {evento && !o.completada && evento.tipo === 'tarea' && (
+      {tareaCompartida && !o.completada && (
+        <BotonIcono
+          etiqueta={`Enfocarme en "${o.titulo}" (de ${o.de})`}
+          className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={() => {
+            enfocarEnCompartido(tareaCompartida.id, tareaDeTablero?.id)
+            void navegar('/enfoque')
+          }}
+        >
+          <Timer className="size-4" />
+        </BotonIcono>
+      )}
+      {evento && !o.completada && evento.con_enfoque && (
         <BotonIcono
           etiqueta={`Enfocarme en "${o.titulo}"`}
           className="opacity-60 group-hover:opacity-100 focus-visible:opacity-100"

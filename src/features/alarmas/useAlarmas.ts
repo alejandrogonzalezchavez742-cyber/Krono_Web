@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { hoyISO, sumarDias } from '@/lib/fechas'
 import { formatoHora } from '@/lib/formato'
 import { llaves, queryClient } from '@/lib/queryClient'
@@ -15,7 +15,12 @@ const INTERVALO_MS = 30_000
  * en la base de datos para que no se repita en otra pestaña ni al recargar.
  */
 export function useAlarmas() {
-  const hoy = hoyISO()
+  // En estado, para que a medianoche cambie el rango consultado aunque nadie navegue
+  const [hoy, setHoy] = useState(hoyISO)
+  useEffect(() => {
+    const id = window.setInterval(() => setHoy(hoyISO()), INTERVALO_MS)
+    return () => window.clearInterval(id)
+  }, [])
   const { data: eventos } = useEventosRango(sumarDias(hoy, -1), hoy)
   const enCurso = useRef(new Set<string>())
 

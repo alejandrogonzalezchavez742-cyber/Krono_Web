@@ -15,6 +15,16 @@ export type TipoEvento = 'tarea' | 'junta'
 export type EstadoEvento = 'por_hacer' | 'en_progreso' | 'completada'
 export type Prioridad = 'alta' | 'media' | 'baja'
 export type TipoSesion = 'enfoque' | 'descanso_corto' | 'descanso_largo'
+export type TipoCompartido = 'cumpleanos' | 'tarjeta' | 'evento' | 'tablero'
+export type EstadoCompartido = 'pendiente' | 'aceptado' | 'rechazado'
+export type TipoAviso =
+  | 'compartido_nuevo'
+  | 'compartido_aceptado'
+  | 'compartido_rechazado'
+  | 'compartido_quitado'
+  | 'nota_nueva'
+  | 'enfoque_terminado'
+  | 'tarea_movida'
 
 /** Fecha sin hora, 'YYYY-MM-DD'. */
 export type FechaISO = string
@@ -36,9 +46,40 @@ export type Perfil = {
   actualizado_en: Timestamp
 }
 
+export type AccionTarea = 'creada' | 'editada' | 'movida' | 'completada' | 'reabierta' | 'ocultada' | 'mostrada' | 'eliminada'
+
+/** Quién cambió qué en una tarjeta. Lo escribe un trigger, nunca el cliente. */
+export type HistorialTarea = {
+  id: string
+  tablero_id: string
+  evento_id: string
+  titulo: string
+  autor_id: string | null
+  autor_nombre: string
+  accion: AccionTarea
+  /** "Por hacer → En progreso", "título, fecha límite"… */
+  detalle: string | null
+  creado_en: Timestamp
+}
+
+export type Tablero = {
+  id: string
+  user_id: string
+  nombre: string
+  /** "Proyecto terminado" */
+  terminado: boolean
+  terminado_en: Timestamp | null
+  /** En la papelera desde esta fecha; se borra solo a los 15 días */
+  eliminado_en: Timestamp | null
+  creado_en: Timestamp
+  actualizado_en: Timestamp
+}
+
 export type Evento = {
   id: string
   user_id: string
+  /** Toda tarea vive en un tablero; las juntas no */
+  tablero_id: string | null
   tipo: TipoEvento
   titulo: string
   notas: string | null
@@ -48,7 +89,10 @@ export type Evento = {
   prioridad: Prioridad
   estado: EstadoEvento
   completada_en: Timestamp | null
-  pomodoros_estimados: number | null
+  /** Solo las completadas se pueden ocultar del tablero */
+  oculta: boolean
+  /** Muestra el temporizador en la tarjeta */
+  con_enfoque: boolean
   alarma_activa: boolean
   alarma_notificada_en: Timestamp | null
   creado_en: Timestamp
@@ -138,6 +182,10 @@ export type SesionEnfoque = {
   tipo: TipoSesion
   evento_id: string | null
   habito_id: string | null
+  /** Tarea o tablero que otra persona me compartió */
+  compartido_id: string | null
+  /** Tarjeta concreta, si lo compartido es un tablero */
+  tarea_compartida_id: string | null
   inicio: Timestamp
   fin: Timestamp
   segundos_planeados: number
@@ -146,6 +194,73 @@ export type SesionEnfoque = {
   nota: string | null
   creado_en: Timestamp
 }
+
+export type Compartido = {
+  id: string
+  propietario_id: string
+  destinatario_id: string
+  propietario_nombre: string
+  destinatario_correo: string
+  tipo: TipoCompartido
+  recurso_id: string
+  incluir_monto: boolean
+  mensaje: string | null
+  estado: EstadoCompartido
+  creado_en: Timestamp
+  respondido_en: Timestamp | null
+}
+
+export type NotaCompartida = {
+  id: string
+  compartido_id: string
+  /** Tarjeta del tablero compartido sobre la que va la nota */
+  evento_id: string | null
+  autor_id: string
+  /** Lo pone la base de datos */
+  autor_nombre: string | null
+  texto: string
+  creado_en: Timestamp
+}
+
+export type Aviso = {
+  id: string
+  user_id: string
+  tipo: TipoAviso
+  texto: string
+  compartido_id: string | null
+  leido: boolean
+  creado_en: Timestamp
+}
+
+/** Lo que devuelve rpc('recibidos'): solo los campos que el propietario comparte. */
+export type Recibido = {
+  id: string
+  estado: Exclude<EstadoCompartido, 'rechazado'>
+  propietario_nombre: string
+  mensaje: string | null
+  incluir_monto: boolean
+  creado_en: Timestamp
+} & (
+  | { tipo: 'cumpleanos'; datos: Pick<Cumpleanos, 'nombre' | 'fecha_nacimiento' | 'anio_conocido'> | null }
+  | {
+      tipo: 'tarjeta'
+      datos:
+        | (Pick<Tarjeta, 'nombre' | 'dia_corte' | 'dias_gracia' | 'dia_limite_pago' | 'activa'> & {
+            gastos_por_dia: { fecha: FechaISO; monto: number }[] | null
+          })
+        | null
+    }
+  | { tipo: 'evento'; datos: Pick<Evento, 'id' | 'titulo' | 'tipo' | 'fecha' | 'hora' | 'contexto' | 'prioridad' | 'estado'> | null }
+  | {
+      tipo: 'tablero'
+      datos: {
+        tablero_id: string
+        nombre: string
+        terminado: boolean
+        tareas: Pick<Evento, 'id' | 'titulo' | 'fecha' | 'hora' | 'contexto' | 'prioridad' | 'estado' | 'con_enfoque'>[]
+      } | null
+    }
+)
 
 export type EnfoquePorEvento = {
   evento_id: string
@@ -198,8 +313,12 @@ export type Database = {
   public: {
     Tables: {
       perfiles: Tabla<Perfil, Opcionales<Perfil, Exclude<keyof Perfil, 'id'>>>
+      tableros: TablaUsuario<Tablero, 'terminado' | 'terminado_en' | 'eliminado_en'>
       eventos: TablaUsuario<
         Evento,
+        | 'tablero_id'
+        | 'oculta'
+        | 'con_enfoque'
         | 'tipo'
         | 'notas'
         | 'fecha'
@@ -208,7 +327,6 @@ export type Database = {
         | 'prioridad'
         | 'estado'
         | 'completada_en'
-        | 'pomodoros_estimados'
         | 'alarma_activa'
         | 'alarma_notificada_en'
       >
@@ -239,8 +357,13 @@ export type Database = {
       registros_habito: TablaUsuario<RegistroHabito, 'cantidad' | 'nota'>
       sesiones_enfoque: TablaUsuario<
         SesionEnfoque,
-        'tipo' | 'evento_id' | 'habito_id' | 'completada' | 'nota'
+        'tipo' | 'evento_id' | 'habito_id' | 'compartido_id' | 'tarea_compartida_id' | 'completada' | 'nota'
       >
+      /** Se crean por rpc('compartir'); el propietario puede borrarlos */
+      compartidos: Tabla<Compartido, never>
+      notas_compartidas: Tabla<NotaCompartida, Opcionales<NotaCompartida, 'id' | 'autor_id' | 'autor_nombre' | 'evento_id' | 'creado_en'>>
+      avisos: Tabla<Aviso, Partial<Pick<Aviso, 'leido'>>>
+      historial_tareas: Tabla<HistorialTarea, never>
     }
     Views: {
       v_enfoque_por_evento: { Row: EnfoquePorEvento; Relationships: [] }
@@ -249,6 +372,13 @@ export type Database = {
     }
     Functions: {
       cargar_datos_demo: { Args: Record<string, never>; Returns: undefined }
+      compartir: {
+        Args: { p_correo: string; p_tipo: TipoCompartido; p_recurso_id: string; p_incluir_monto?: boolean; p_mensaje?: string | null }
+        Returns: Compartido
+      }
+      responder_compartido: { Args: { p_id: string; p_aceptar: boolean }; Returns: Compartido }
+      recibidos: { Args: Record<string, never>; Returns: Recibido[] }
+      mover_tarea_compartida: { Args: { p_compartido: string; p_evento: string; p_estado: EstadoEvento }; Returns: undefined }
     }
     Enums: {
       contexto: Contexto
@@ -257,6 +387,10 @@ export type Database = {
       estado_evento: EstadoEvento
       prioridad: Prioridad
       tipo_sesion: TipoSesion
+      tipo_compartido: TipoCompartido
+      estado_compartido: EstadoCompartido
+      tipo_aviso: TipoAviso
+      accion_tarea: AccionTarea
     }
     CompositeTypes: Record<string, never>
   }

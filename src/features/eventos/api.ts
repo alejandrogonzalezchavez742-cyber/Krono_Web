@@ -1,5 +1,4 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { sumarDias, hoyISO } from '@/lib/fechas'
 import { llaves, queryClient } from '@/lib/queryClient'
 import { sinError, supabase } from '@/lib/supabase'
 import type { EstadoEvento, Evento, FechaISO, InsertarDe } from '@/types/database'
@@ -9,6 +8,9 @@ const refrescar = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: llaves.eventos }),
     queryClient.invalidateQueries({ queryKey: llaves.constancia }),
+    // El historial del tablero lo escribe un trigger con cada cambio
+    queryClient.invalidateQueries({ queryKey: ['tableros', 'historial'] }),
+    queryClient.invalidateQueries({ queryKey: ['compartir'] }),
   ])
 
 export function useEventosRango(desde: FechaISO, hasta: FechaISO) {
@@ -19,28 +21,16 @@ export function useEventosRango(desde: FechaISO, hasta: FechaISO) {
   })
 }
 
-/** Dias que siguen visibles las tareas completadas en el tablero. */
-export const DIAS_COMPLETADAS_VISIBLES = 14
-
-/** Todas las tareas abiertas (con o sin fecha) y las completadas recientes. */
+/** Todas mis tareas, de todos los tableros (incluidas las ocultas). */
 export function useEventosTablero() {
   return useQuery({
     queryKey: llaves.eventosTablero,
-    queryFn: async () => {
-      const limite = sumarDias(hoyISO(), -DIAS_COMPLETADAS_VISIBLES)
-      return sinError(
-        await supabase
-          .from('eventos')
-          .select('*')
-          .eq('tipo', 'tarea')
-          .or(`estado.neq.completada,completada_en.gte.${limite}`)
-          .order('creado_en', { ascending: false }),
-      )
-    },
+    queryFn: async () =>
+      sinError(await supabase.from('eventos').select('*').eq('tipo', 'tarea').order('fecha', { nullsFirst: false }).order('hora')),
   })
 }
 
-/** Pomodoros y tiempo enfocado de cada evento, como mapa por id. */
+/** Tiempo enfocado de cada evento, como mapa por id. */
 export function useEnfoquePorEvento() {
   return useQuery({
     queryKey: llaves.enfoquePorEvento,
@@ -74,13 +64,23 @@ export function useCambiarEstado() {
     onMutate: async ({ id, estado }) => {
       await queryClient.cancelQueries({ queryKey: llaves.eventos })
       const previos = queryClient.getQueriesData<Evento[]>({ queryKey: llaves.eventos })
+      // Bajo ['eventos'] puede haber datos que no son listas: se dejan igual
       queryClient.setQueriesData<Evento[]>({ queryKey: llaves.eventos }, (lista) =>
-        lista?.map((e) => (e.id === id ? { ...e, estado } : e)),
+        Array.isArray(lista) ? lista.map((e) => (e.id === id ? { ...e, estado } : e)) : lista,
       )
       return { previos }
     },
     onError: (_e, _v, ctx) => ctx?.previos.forEach(([llave, datos]) => queryClient.setQueryData(llave, datos)),
     onSettled: refrescar,
+  })
+}
+
+/** Ocultar o mostrar una tarjeta completada en el tablero. */
+export function useOcultarEvento() {
+  return useMutation({
+    mutationFn: async ({ id, oculta }: { id: string; oculta: boolean }) =>
+      sinError(await supabase.from('eventos').update({ oculta }).eq('id', id).select().single()),
+    onSuccess: refrescar,
   })
 }
 

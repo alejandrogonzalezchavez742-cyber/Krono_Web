@@ -29,6 +29,7 @@ const refrescar = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: llaves.tarjetas }),
     queryClient.invalidateQueries({ queryKey: llaves.gastos }),
+    queryClient.invalidateQueries({ queryKey: ['compartir'] }),
   ])
 
 export function useGuardarTarjeta() {

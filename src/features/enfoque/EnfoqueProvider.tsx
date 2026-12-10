@@ -10,6 +10,7 @@ import {
   estadoInicial,
   reducirPomodoro,
   restantesAhora,
+  SIN_VINCULO,
   transcurridos,
   type Duraciones,
   type EstadoPomodoro,
@@ -36,8 +37,16 @@ interface ContextoEnfoque {
   /** Termina ya: guarda lo enfocado (si pasa del mínimo) y pasa al siguiente modo */
   terminar: () => void
   vincular: (v: Vinculo) => void
-  /** Arranca un enfoque vinculado a una tarea, desde cualquier pantalla */
+  /** Duración libre para esta sesión (solo antes de empezar) */
+  fijarDuracion: (minutos: number) => void
+  /** Prepara un enfoque vinculado a una tarea, desde cualquier pantalla */
   enfocarEnEvento: (eventoId: string) => void
+  /** Igual, para una tarea que otra persona me compartió */
+  /** Tarea compartida suelta, o una tarjeta (tareaId) de un tablero compartido */
+  enfocarEnCompartido: (compartidoId: string, tareaId?: string) => void
+  /** Resultado de guardar la última sesión, si hay algo que contar */
+  avisoGuardado: { tipo: 'error' | 'info'; texto: string } | null
+  descartarAvisoGuardado: () => void
   /** Evento cuyo Pomodoro acaba de completarse: se pregunta si ya quedó listo */
   eventoPorConfirmar: string | null
   descartarConfirmacion: () => void
@@ -61,6 +70,7 @@ export function EnfoqueProvider({ children }: { children: ReactNode }) {
   const [estado, despachar] = useReducer(reducirPomodoro, duraciones, estadoInicial)
   const [ahora, setAhora] = useState(() => Date.now())
   const [eventoPorConfirmar, setEventoPorConfirmar] = useState<string | null>(null)
+  const [avisoGuardado, setAvisoGuardado] = useState<ContextoEnfoque['avisoGuardado']>(null)
   const registrar = useRegistrarSesion()
   const cambiarEstado = useCambiarEstado()
   const { data: eventos } = useEventosTablero()
@@ -91,11 +101,18 @@ export function EnfoqueProvider({ children }: { children: ReactNode }) {
         tipo: e.modo,
         evento_id: esEnfoque ? e.vinculo.eventoId : null,
         habito_id: esEnfoque ? e.vinculo.habitoId : null,
+        compartido_id: esEnfoque ? e.vinculo.compartidoId : null,
+        tarea_compartida_id: esEnfoque ? e.vinculo.tareaCompartidaId : null,
         inicio: new Date(e.inicioEn).toISOString(),
         fin: new Date(fin).toISOString(),
         segundos_planeados: e.planeados,
         segundos_reales: segundos,
         completada,
+      }, {
+        onSuccess: ({ sinVinculo }) =>
+          sinVinculo &&
+          setAvisoGuardado({ tipo: 'info', texto: 'La tarea ya no existe o dejó de estar compartida: tu tiempo se guardó como enfoque libre.' }),
+        onError: (err) => setAvisoGuardado({ tipo: 'error', texto: `No se pudo guardar tu sesión de enfoque: ${err.message}` }),
       })
     },
     [registrar],
@@ -159,14 +176,21 @@ export function EnfoqueProvider({ children }: { children: ReactNode }) {
         despachar({ tipo: 'siguiente', duraciones, enfoqueCompletado: false })
       },
       vincular: (v) => despachar({ tipo: 'vincular', vinculo: v }),
+      fijarDuracion: (minutos) => despachar({ tipo: 'duracion', minutos }),
       enfocarEnEvento: (eventoId) => {
         if (estado.inicioEn == null && estado.modo !== 'enfoque') despachar({ tipo: 'modo', modo: 'enfoque', duraciones })
-        despachar({ tipo: 'vincular', vinculo: { eventoId, habitoId: null } })
+        despachar({ tipo: 'vincular', vinculo: { ...SIN_VINCULO, eventoId } })
+      },
+      enfocarEnCompartido: (compartidoId, tareaId) => {
+        if (estado.inicioEn == null && estado.modo !== 'enfoque') despachar({ tipo: 'modo', modo: 'enfoque', duraciones })
+        despachar({ tipo: 'vincular', vinculo: { ...SIN_VINCULO, compartidoId, tareaCompartidaId: tareaId ?? null } })
       },
       eventoPorConfirmar,
       descartarConfirmacion: () => setEventoPorConfirmar(null),
+      avisoGuardado,
+      descartarAvisoGuardado: () => setAvisoGuardado(null),
     }),
-    [estado, restantes, duraciones, guardar, iniciar, eventoPorConfirmar],
+    [estado, restantes, duraciones, guardar, iniciar, eventoPorConfirmar, avisoGuardado],
   )
 
   return <Contexto value={valor}>{children}</Contexto>

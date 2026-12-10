@@ -5,11 +5,13 @@ import { cn } from '@/lib/cn'
 import { formatoDuracion, formatoReloj } from '@/lib/formato'
 import { pedirPermisoNotificaciones } from '@/lib/notificaciones'
 import type { TipoSesion } from '@/types/database'
+import { useAceptados } from '@/features/compartir/api'
 import { useHabitos } from '@/features/constancia/api'
 import { useCambiarEstado, useEventosTablero } from '@/features/eventos/api'
 import { useActualizarPerfil } from '@/features/perfil/api'
 import { useSesionesRecientes } from './api'
 import { NOMBRE_MODO, useEnfoque } from './EnfoqueProvider'
+import { MAXIMO_MINUTOS, MINIMO_MINUTOS, SIN_VINCULO } from './pomodoro'
 
 const MENSAJE: Record<TipoSesion, string> = {
   enfoque: 'Sumérgete en lo que importa.',
@@ -23,12 +25,32 @@ export function EnfoquePage() {
   const { data: eventos } = useEventosTablero()
   const { data: habitos } = useHabitos()
   const { data: sesiones } = useSesionesRecientes()
+  const { data: aceptados } = useAceptados()
+  // Tareas sueltas que me compartieron y tarjetas con enfoque de tableros compartidos
+  const tareasCompartidas = (aceptados ?? []).flatMap((r) => {
+    if (r.tipo === 'evento' && r.datos && r.datos.estado !== 'completada') return [{ valor: `c:${r.id}`, titulo: r.datos.titulo, de: r.propietario_nombre }]
+    if (r.tipo === 'tablero' && r.datos && !r.datos.terminado)
+      return r.datos.tareas
+        .filter((t) => t.con_enfoque && t.estado !== 'completada')
+        .map((t) => ({ valor: `t:${r.id}:${t.id}`, titulo: t.titulo, de: `${r.propietario_nombre} · ${r.datos!.nombre}` }))
+    return []
+  })
   const cambiarEstado = useCambiarEstado()
   const [ajustes, setAjustes] = useState(false)
 
-  const abiertas = (eventos ?? []).filter((e) => e.estado !== 'completada')
+  // El enfoque es opcional: solo las tareas que lo usan aparecen aquí
+  const abiertas = (eventos ?? []).filter((e) => e.estado !== 'completada' && e.con_enfoque)
   const habitosConEnfoque = (habitos ?? []).filter((h) => h.minutos_enfoque_meta != null)
-  const valorVinculo = estado.vinculo.eventoId ? `e:${estado.vinculo.eventoId}` : estado.vinculo.habitoId ? `h:${estado.vinculo.habitoId}` : ''
+  const { eventoId, habitoId, compartidoId, tareaCompartidaId } = estado.vinculo
+  const valorVinculo = eventoId
+    ? `e:${eventoId}`
+    : habitoId
+      ? `h:${habitoId}`
+      : compartidoId
+        ? tareaCompartidaId
+          ? `t:${compartidoId}:${tareaCompartidaId}`
+          : `c:${compartidoId}`
+        : ''
   const porConfirmar = p.eventoPorConfirmar ? eventos?.find((e) => e.id === p.eventoPorConfirmar) : null
   const progreso = estado.planeados ? 1 - restantes / estado.planeados : 0
   const segundosHoy = (sesiones ?? []).reduce((s, x) => s + x.segundos_reales, 0)
@@ -58,6 +80,12 @@ export function EnfoquePage() {
           </span>
         </Anillo>
 
+        <DuracionLibre
+          minutos={Math.round(estado.planeados / 60)}
+          bloqueada={empezada}
+          onCambio={p.fijarDuracion}
+        />
+
         <div className="flex items-center gap-3">
           <BotonIcono etiqueta="Reiniciar" onClick={p.reiniciar} disabled={!empezada}>
             <RotateCcw className="size-5" />
@@ -85,9 +113,15 @@ export function EnfoquePage() {
             value={valorVinculo}
             onChange={(e) => {
               const v = e.target.value
-              p.vincular({ eventoId: v.startsWith('e:') ? v.slice(2) : null, habitoId: v.startsWith('h:') ? v.slice(2) : null })
+              const [tipo, id = null, tarea = null] = v.split(':')
+              p.vincular({
+                eventoId: tipo === 'e' ? id : null,
+                habitoId: tipo === 'h' ? id : null,
+                compartidoId: tipo === 'c' || tipo === 't' ? id : null,
+                tareaCompartidaId: tipo === 't' ? tarea : null,
+              })
             }}
-            ayuda="El tiempo se suma a la tarea o al hábito y a tu constancia del día."
+            ayuda="El tiempo se suma a la tarea o al hábito y a tu constancia del día. En tareas compartidas, avisamos a quien te la mandó."
           >
             <option value="">Enfoque libre</option>
             {abiertas.length > 0 && (
@@ -96,6 +130,15 @@ export function EnfoquePage() {
                   <option key={e.id} value={`e:${e.id}`}>
                     {e.prioridad === 'alta' ? '★ ' : ''}
                     {e.titulo}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {tareasCompartidas.length > 0 && (
+              <optgroup label="Compartidas conmigo">
+                {tareasCompartidas.map((t) => (
+                  <option key={t.valor} value={t.valor}>
+                    {t.titulo} · de {t.de}
                   </option>
                 ))}
               </optgroup>
@@ -112,6 +155,21 @@ export function EnfoquePage() {
           </CampoSelector>
         )}
 
+        {p.avisoGuardado && (
+          <div
+            role={p.avisoGuardado.tipo === 'error' ? 'alert' : 'status'}
+            className={cn(
+              'flex w-full max-w-sm items-start gap-2 rounded-xl p-3 text-sm',
+              p.avisoGuardado.tipo === 'error' ? 'bg-tarea-tinte text-tarea-texto' : 'bg-corte-tinte text-corte-texto',
+            )}
+          >
+            <p className="flex-1">{p.avisoGuardado.texto}</p>
+            <button type="button" onClick={p.descartarAvisoGuardado} aria-label="Cerrar aviso" className="opacity-70 hover:opacity-100">
+              ×
+            </button>
+          </div>
+        )}
+
         {porConfirmar && (
           <div role="status" className="flex w-full max-w-sm flex-col gap-3 rounded-xl bg-pago-tinte p-4 text-sm">
             <p className="text-pago-texto">
@@ -122,7 +180,7 @@ export function EnfoquePage() {
                 tamano="sm"
                 onClick={() => {
                   cambiarEstado.mutate({ id: porConfirmar.id, estado: 'completada' })
-                  p.vincular({ eventoId: null, habitoId: null })
+                  p.vincular(SIN_VINCULO)
                   p.descartarConfirmacion()
                 }}
               >
@@ -152,9 +210,12 @@ export function EnfoquePage() {
               {sesiones.map((s) => {
                 const tarea = s.evento_id ? eventos?.find((e) => e.id === s.evento_id) : null
                 const habito = s.habito_id ? habitos?.find((h) => h.id === s.habito_id) : null
+                const r = s.compartido_id ? aceptados?.find((x) => x.id === s.compartido_id) : null
+                const compartida =
+                  r?.tipo === 'evento' ? r.datos : r?.tipo === 'tablero' ? r.datos?.tareas.find((t) => t.id === s.tarea_compartida_id) : null
                 return (
                   <li key={s.id} className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate">{tarea?.titulo ?? habito?.nombre ?? 'Enfoque libre'}</span>
+                    <span className="min-w-0 truncate">{tarea?.titulo ?? habito?.nombre ?? compartida?.titulo ?? 'Enfoque libre'}</span>
                     <span className={cn('shrink-0 tabular text-texto-2', !s.completada && 'italic')}>
                       {formatoDuracion(s.segundos_reales)}
                       {!s.completada && ' · parcial'}
@@ -170,6 +231,62 @@ export function EnfoquePage() {
       </div>
 
       <AjustesDialogo abierto={ajustes} onCerrar={() => setAjustes(false)} />
+    </div>
+  )
+}
+
+const ATAJOS = [10, 15, 25, 45, 60, 90]
+
+/** Escribir cualquier duración (o elegir un atajo) antes de empezar. */
+function DuracionLibre({ minutos, bloqueada, onCambio }: { minutos: number; bloqueada: boolean; onCambio: (m: number) => void }) {
+  const [texto, setTexto] = useState(String(minutos))
+  // Si cambia desde fuera (otro modo, atajo, ajustes), se refleja
+  const [anterior, setAnterior] = useState(minutos)
+  if (anterior !== minutos) {
+    setAnterior(minutos)
+    setTexto(String(minutos))
+  }
+
+  const aplicar = () => {
+    const n = Number(texto)
+    if (Number.isFinite(n) && n > 0) onCambio(n)
+    else setTexto(String(minutos))
+  }
+
+  if (bloqueada) return null
+  return (
+    <div className="flex flex-col items-center gap-2">
+      <label className="flex items-center gap-2 text-sm text-texto-2">
+        Duración
+        <input
+          type="number"
+          inputMode="numeric"
+          min={MINIMO_MINUTOS}
+          max={MAXIMO_MINUTOS}
+          value={texto}
+          onChange={(e) => setTexto(e.target.value)}
+          onBlur={aplicar}
+          onKeyDown={(e) => e.key === 'Enter' && aplicar()}
+          className="h-9 w-20 rounded-lg border border-borde bg-superficie px-2 text-center text-base font-medium text-texto tabular focus:border-acento focus:outline-none"
+        />
+        min
+      </label>
+      <div className="flex flex-wrap justify-center gap-1" aria-label="Duraciones rápidas">
+        {ATAJOS.map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => onCambio(m)}
+            aria-pressed={m === minutos}
+            className={cn(
+              'rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+              m === minutos ? 'bg-acento text-sobre-acento' : 'bg-hover text-texto-2 hover:text-texto',
+            )}
+          >
+            {m} min
+          </button>
+        ))}
+      </div>
     </div>
   )
 }

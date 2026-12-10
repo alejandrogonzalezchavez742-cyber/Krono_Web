@@ -25,6 +25,11 @@ export function useGuardarCumpleanos() {
 export function useEliminarCumpleanos() {
   return useMutation({
     mutationFn: async (id: string) => sinError(await supabase.from('cumpleanos').delete().eq('id', id)),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: llaves.cumpleanos }),
+    // Borrar el original también retira lo que se compartió de él
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: llaves.cumpleanos }),
+        queryClient.invalidateQueries({ queryKey: ['compartir'] }),
+      ]),
   })
 }
