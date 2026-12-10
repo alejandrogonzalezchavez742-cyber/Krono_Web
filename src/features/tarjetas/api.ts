@@ -2,6 +2,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { llaves, queryClient } from '@/lib/queryClient'
 import { sinError, supabase } from '@/lib/supabase'
 import type { FechaISO, InsertarDe } from '@/types/database'
+import { MENSAJE_DATOS_SENSIBLES } from './datosSensibles'
 
 export function useTarjetas() {
   return useQuery({
@@ -32,10 +33,16 @@ const refrescar = () =>
 
 export function useGuardarTarjeta() {
   return useMutation({
-    mutationFn: async ({ id, datos }: { id?: string; datos: DatosTarjeta }) =>
-      id
-        ? sinError(await supabase.from('tarjetas').update(datos).eq('id', id).select().single())
-        : sinError(await supabase.from('tarjetas').insert(datos).select().single()),
+    mutationFn: async ({ id, datos }: { id?: string; datos: DatosTarjeta }) => {
+      const r = id
+        ? await supabase.from('tarjetas').update(datos).eq('id', id).select().single()
+        : await supabase.from('tarjetas').insert(datos).select().single()
+      // La base de datos también rechaza datos sensibles: se explica en lenguaje claro
+      if (r.error?.message.includes('chk_tarjetas_sin_datos_sensibles')) {
+        throw new Error(`No se guardó la tarjeta. ${MENSAJE_DATOS_SENSIBLES}`)
+      }
+      return sinError(r)
+    },
     onSuccess: refrescar,
   })
 }

@@ -3,6 +3,8 @@ import { Trash2 } from 'lucide-react'
 import { Boton, CampoArea, CampoTexto, Casilla, Dialogo, MensajeError, Segmentado } from '@/components/ui'
 import type { Tarjeta } from '@/types/database'
 import { useEliminarTarjeta, useGuardarTarjeta } from './api'
+import { AvisoDatosSensibles } from './AvisoDatosSensibles'
+import { detectarDatosSensibles } from './datosSensibles'
 
 type ModoPago = 'gracia' | 'fijo'
 
@@ -10,13 +12,15 @@ interface Props {
   abierto: boolean
   onCerrar: () => void
   tarjeta?: Tarjeta | null
+  /** Se llama después de guardar con éxito */
+  onGuardada?: () => void
 }
 
 export function TarjetaDialogo(props: Props) {
   return props.abierto ? <Formulario key={props.tarjeta?.id ?? 'nueva'} {...props} /> : null
 }
 
-function Formulario({ abierto, onCerrar, tarjeta }: Props) {
+function Formulario({ abierto, onCerrar, tarjeta, onGuardada }: Props) {
   const [nombre, setNombre] = useState(tarjeta?.nombre ?? '')
   const [diaCorte, setDiaCorte] = useState(String(tarjeta?.dia_corte ?? ''))
   const [modo, setModo] = useState<ModoPago>(tarjeta?.dia_limite_pago != null ? 'fijo' : 'gracia')
@@ -26,9 +30,17 @@ function Formulario({ abierto, onCerrar, tarjeta }: Props) {
   const [notas, setNotas] = useState(tarjeta?.notas ?? '')
   const guardar = useGuardarTarjeta()
   const eliminar = useEliminarTarjeta()
+  const [intentoGuardar, setIntentoGuardar] = useState(false)
+
+  const problemaNombre = detectarDatosSensibles(nombre)
+  const problemaNotas = detectarDatosSensibles(notas)
+  // Se avisa mientras escribe, pero el bloqueo se explica al pulsar Guardar
+  const bloqueado = !!(problemaNombre || problemaNotas)
 
   function enviar(e: FormEvent) {
     e.preventDefault()
+    setIntentoGuardar(true)
+    if (bloqueado) return
     guardar.mutate(
       {
         id: tarjeta?.id,
@@ -42,7 +54,12 @@ function Formulario({ abierto, onCerrar, tarjeta }: Props) {
           notas: notas.trim() || null,
         },
       },
-      { onSuccess: onCerrar },
+      {
+        onSuccess: () => {
+          onGuardada?.()
+          onCerrar()
+        },
+      },
     )
   }
 
@@ -73,7 +90,19 @@ function Formulario({ abierto, onCerrar, tarjeta }: Props) {
       }
     >
       <form id="form-tarjeta" onSubmit={enviar} className="flex flex-col gap-4">
-        <CampoTexto etiqueta="Banco o tarjeta" required maxLength={100} value={nombre} onChange={(e) => setNombre(e.target.value)} autoFocus />
+        <AvisoDatosSensibles />
+        <CampoTexto
+          etiqueta="Banco o tarjeta"
+          required
+          maxLength={100}
+          value={nombre}
+          onChange={(e) => setNombre(e.target.value)}
+          autoFocus
+          autoComplete="off"
+          placeholder="Ej. BBVA Azul o Visa terminación 1234"
+          ayuda="Solo un nombre para reconocerla. Nunca el número completo, el CVV, el NIP ni la fecha de vencimiento."
+          error={problemaNombre}
+        />
         <CampoTexto
           etiqueta="Día de corte"
           type="number"
@@ -111,7 +140,18 @@ function Formulario({ abierto, onCerrar, tarjeta }: Props) {
           )}
         </div>
         <Casilla etiqueta="Mostrar sus cortes y pagos en el calendario" checked={activa} onChange={(e) => setActiva(e.target.checked)} />
-        <CampoArea etiqueta="Notas" value={notas} onChange={(e) => setNotas(e.target.value)} />
+        <CampoArea
+          etiqueta="Notas"
+          value={notas}
+          onChange={(e) => setNotas(e.target.value)}
+          ayuda="Tampoco escribas aquí datos de la tarjeta."
+          error={problemaNotas}
+        />
+        {intentoGuardar && bloqueado && (
+          <div role="alert" className="rounded-xl border border-tarea bg-tarea-tinte px-3 py-2.5 text-sm text-tarea-texto">
+            <strong className="font-semibold">No se guardó la tarjeta.</strong> Quita los datos sensibles marcados en rojo y vuelve a intentarlo.
+          </div>
+        )}
         {(guardar.error || eliminar.error) && <MensajeError error={guardar.error ?? eliminar.error} />}
       </form>
     </Dialogo>
