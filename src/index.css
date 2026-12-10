@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+/* El modo oscuro lo controla la clase .dark en <html> (ver src/features/tema) */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* =====================================================================
+   Paleta de Krono. Los valores salen de la app de escritorio: en modo
+   oscuro los colores de categoría son más brillantes para superar 5:1
+   sobre el fondo carbón, y el texto sobre ellos pasa a carbón.
+   ===================================================================== */
+:root {
+  --k-fondo: #ffffff;
+  --k-panel: #f5f6f8;
+  --k-superficie: #ffffff;
+  --k-texto: #1a1a1a;
+  --k-texto-2: #5f6368;
+  --k-texto-3: #8a8f96;
+  --k-borde: #e2e4e8;
+  --k-hover: #ebedf0;
+  --k-seleccion: #dceffa;
+
+  --k-acento: #0284c7;
+  --k-acento-hover: #0369a1;
+  --k-acento-texto: #0369a1;
+  --k-sobre-acento: #ffffff;
+
+  --k-tarea: #ff5a5f;
+  --k-junta: #0284c7;
+  --k-cumple: #7c4dff;
+  --k-corte: #d97706;
+  --k-pago: #00c853;
+  --k-sobre-cat: #ffffff;
+
+  --k-tarea-texto: #d92d33;
+  --k-junta-texto: #0369a1;
+  --k-cumple-texto: #5b34e0;
+  --k-corte-texto: #b45309;
+  --k-pago-texto: #00873a;
+
+  --k-tarea-tinte: rgb(255 90 95 / 0.14);
+  --k-junta-tinte: rgb(2 132 199 / 0.12);
+  --k-cumple-tinte: rgb(124 77 255 / 0.12);
+  --k-corte-tinte: rgb(217 119 6 / 0.14);
+  --k-pago-tinte: rgb(0 200 83 / 0.14);
+
+  /* Mapa de constancia: de vacío a pleno */
+  --k-calor-0: #ebedf0;
+  --k-calor-1: #b7ecd0;
+  --k-calor-2: #5fd69a;
+  --k-calor-3: #00b35a;
+  --k-calor-4: #00873a;
+
+  --k-sombra: rgb(16 24 40 / 0.08);
+}
+
+.dark {
+  --k-fondo: #1e1f22;
+  --k-panel: #2b2d30;
+  --k-superficie: #232427;
+  --k-texto: #f3f4f6;
+  --k-texto-2: #c4c8ce;
+  --k-texto-3: #7a7f87;
+  --k-borde: #3b3e43;
+  --k-hover: #36383c;
+  --k-seleccion: #173a4f;
+
+  --k-acento: #0284c7;
+  --k-acento-hover: #0ea5e9;
+  --k-acento-texto: #38bdf8;
+  --k-sobre-acento: #ffffff;
+
+  --k-tarea: #ff7b80;
+  --k-junta: #38bdf8;
+  --k-cumple: #b388ff;
+  --k-corte: #fbbf24;
+  --k-pago: #34d399;
+  --k-sobre-cat: #1e1f22;
+
+  --k-tarea-texto: #ff9da1;
+  --k-junta-texto: #7dd3fc;
+  --k-cumple-texto: #cbb0ff;
+  --k-corte-texto: #fcd34d;
+  --k-pago-texto: #6ee7b7;
+
+  --k-tarea-tinte: rgb(255 123 128 / 0.18);
+  --k-junta-tinte: rgb(56 189 248 / 0.16);
+  --k-cumple-tinte: rgb(179 136 255 / 0.18);
+  --k-corte-tinte: rgb(251 191 36 / 0.16);
+  --k-pago-tinte: rgb(52 211 153 / 0.16);
+
+  --k-calor-0: #36383c;
+  --k-calor-1: #1f5641;
+  --k-calor-2: #1f8a5f;
+  --k-calor-3: #2fbf83;
+  --k-calor-4: #6ee7b7;
+
+  --k-sombra: rgb(0 0 0 / 0.35);
+}
+
+/* Expone la paleta como utilidades de Tailwind: bg-panel, text-texto-2, bg-tarea… */
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+
+  --color-fondo: var(--k-fondo);
+  --color-panel: var(--k-panel);
+  --color-superficie: var(--k-superficie);
+  --color-texto: var(--k-texto);
+  --color-texto-2: var(--k-texto-2);
+  --color-texto-3: var(--k-texto-3);
+  --color-borde: var(--k-borde);
+  --color-hover: var(--k-hover);
+  --color-seleccion: var(--k-seleccion);
+
+  --color-acento: var(--k-acento);
+  --color-acento-hover: var(--k-acento-hover);
+  --color-acento-texto: var(--k-acento-texto);
+  --color-sobre-acento: var(--k-sobre-acento);
+
+  --color-tarea: var(--k-tarea);
+  --color-junta: var(--k-junta);
+  --color-cumple: var(--k-cumple);
+  --color-corte: var(--k-corte);
+  --color-pago: var(--k-pago);
+  --color-sobre-cat: var(--k-sobre-cat);
+
+  --color-tarea-texto: var(--k-tarea-texto);
+  --color-junta-texto: var(--k-junta-texto);
+  --color-cumple-texto: var(--k-cumple-texto);
+  --color-corte-texto: var(--k-corte-texto);
+  --color-pago-texto: var(--k-pago-texto);
+
+  --color-tarea-tinte: var(--k-tarea-tinte);
+  --color-junta-tinte: var(--k-junta-tinte);
+  --color-cumple-tinte: var(--k-cumple-tinte);
+  --color-corte-tinte: var(--k-corte-tinte);
+  --color-pago-tinte: var(--k-pago-tinte);
+
+  --color-calor-0: var(--k-calor-0);
+  --color-calor-1: var(--k-calor-1);
+  --color-calor-2: var(--k-calor-2);
+  --color-calor-3: var(--k-calor-3);
+  --color-calor-4: var(--k-calor-4);
+
+  --shadow-tarjeta: 0 1px 2px var(--k-sombra), 0 4px 16px var(--k-sombra);
+}
+
+@layer base {
+  html {
+    @apply bg-fondo text-texto antialiased;
+    font-family: var(--font-sans);
+  }
+
+  body {
+    @apply min-h-dvh;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-acento;
+  }
+
+  /* Números del temporizador y montos: misma anchura por dígito */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
