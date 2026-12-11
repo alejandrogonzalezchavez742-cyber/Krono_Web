@@ -136,6 +136,9 @@ export type Tarjeta = {
   id: string
   user_id: string
   nombre: string
+  /** 'persona': alguien a quien le debo; solo tiene día de pago (guardado en dia_corte) */
+  tipo: 'tarjeta' | 'persona'
+  /** En una persona, el día de pago */
   dia_corte: number
   dias_gracia: number | null
   dia_limite_pago: number | null
@@ -155,6 +158,11 @@ export type Gasto = {
   /** numeric(12,2): PostgREST lo entrega como número. Negativo = devolución. */
   monto: number
   fecha: FechaISO
+  /** 1 = de contado; más = compra a meses, un cargo por mes desde la compra */
+  meses: number
+  con_intereses: boolean
+  /** Total a pagar con intereses; solo si con_intereses. Sin intereses, se reparte `monto`. */
+  monto_total: number | null
   notas: string | null
   creado_en: Timestamp
   actualizado_en: Timestamp
@@ -255,6 +263,9 @@ export type Recibido = {
       tipo: 'tarjeta'
       datos:
         | (Pick<Tarjeta, 'nombre' | 'dia_corte' | 'dias_gracia' | 'dia_limite_pago' | 'activa'> & {
+            /** Falta en lo compartido antes de existir las personas */
+            tipo?: Tarjeta['tipo']
+            /** Ya con las mensualidades repartidas en su día */
             gastos_por_dia: { fecha: FechaISO; monto: number }[] | null
           })
         | null
@@ -347,6 +358,7 @@ export type Database = {
       >
       tarjetas: TablaUsuario<
         Tarjeta,
+        | 'tipo'
         | 'dias_gracia'
         | 'dia_limite_pago'
         | 'activa'
@@ -354,7 +366,7 @@ export type Database = {
         | 'ultimo_aviso_corte'
         | 'ultimo_aviso_pago'
       >
-      gastos: TablaUsuario<Gasto, 'notas'>
+      gastos: TablaUsuario<Gasto, 'notas' | 'meses' | 'con_intereses' | 'monto_total'>
       habitos: TablaUsuario<
         Habito,
         | 'descripcion'

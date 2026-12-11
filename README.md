@@ -41,7 +41,7 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - **Varios tableros**, uno por proyecto (Trabajo, Casa, Mudanza…), cada uno con tres columnas: **Por hacer**, **En progreso** y **Completada**.
 - Un tablero se marca como **Proyecto terminado** (y se puede reabrir). Los terminados se agrupan aparte en el selector.
 - Cada tarea tiene **fecha y hora límite** obligatorias. La tarjeta muestra la cuenta regresiva: «vence en 3 h», en ámbar cuando falta menos de un día y en rojo cuando ya venció.
-- Las tarjetas se mueven arrastrando o con los botones ‹ › (accesibles con teclado). Completar una tarea en el tablero la completa también en el calendario.
+- Las tarjetas se mueven arrastrando o con los botones ‹ › (accesibles con teclado), también en los tableros compartidos. Completar una tarea en el tablero la completa también en el calendario.
 - Las tarjetas **completadas** se pueden **ocultar** (con «Mostrar ocultas» para verlas de nuevo) o **eliminar**.
 - El **enfoque es opcional**: solo las tareas con «Usar enfoque» muestran el botón del temporizador y el tiempo enfocado.
 - Un tablero se puede **compartir completo**: la otra persona lo ve siempre actualizado, sin tus notas ni las tarjetas ocultas, y puede mover sus tarjetas entre columnas, dejarles notas cortas y enfocarse en ellas. Crear, editar y eliminar sigue siendo solo del dueño; el historial dice quién hizo cada cambio.
@@ -66,9 +66,15 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 ### Tarjetas y gastos
 - Cada tarjeta guarda su **día de corte** y su fecha límite de pago, ya sea por **días de gracia** o por un **día fijo** del mes.
 - Gastos individuales. Un monto negativo cuenta como **devolución**.
+- **Compras a meses**, con o sin intereses: el precio (o el total con intereses) se reparte en mensualidades y cada una cuenta en el periodo que le toca.
 - Total del periodo, con navegación entre periodos.
 - **Recordatorios** 3 días antes del corte («El corte de Oro es en 2 días. Llevas $1,000.50») y de la fecha límite de pago, también para tarjetas compartidas (con el monto solo si se compartió).
 - **Sin datos sensibles.** Cada tarjeta se guarda solo con un alias ("BBVA Azul", "Visa terminación 1234"). Al abrir Tarjetas aparece una alerta, el formulario lo recuerda en todo momento, y al guardar se bloquean números de tarjeta, CVV/NIP y fechas de vencimiento. La base de datos aplica la misma regla (`chk_tarjetas_sin_datos_sensibles`).
+
+### Deudas: personas a las que les debo
+- Para alguien que te presta dinero o su tarjeta: solo pide su **nombre y el día del mes en que le pagas**, sin corte ni fecha límite.
+- Ese día le pagas lo comprado desde el pago anterior, más la mensualidad de lo que va a meses. En el calendario aparece «Pagar a …» con el total, y llega un recordatorio 3 días antes.
+- Una tarjeta ya registrada se puede convertir en persona (o al revés) desde *Editar*.
 
 ### Directorio
 - Contactos en 4 categorías: Trabajo, Casa, Amigos y Generales.

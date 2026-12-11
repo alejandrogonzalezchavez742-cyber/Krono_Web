@@ -10,7 +10,7 @@ const evento = (o: Partial<Evento>): Evento => ({
 })
 
 const tarjeta: Tarjeta = {
-  ...base, id: 't1', nombre: 'Azul', dia_corte: 10, dias_gracia: 20, dia_limite_pago: null, activa: true,
+  ...base, id: 't1', nombre: 'Azul', tipo: 'tarjeta', dia_corte: 10, dias_gracia: 20, dia_limite_pago: null, activa: true,
   notas: null, ultimo_aviso_corte: null, ultimo_aviso_pago: null,
 }
 
@@ -56,9 +56,9 @@ describe('construirOcurrencias', () => {
         cumpleanos: [],
         tarjetas: [tarjeta],
         gastos: [
-          { ...base, id: 'g1', tarjeta_id: 't1', concepto: 'a', monto: 500, fecha: '2026-11-20', notas: null },
-          { ...base, id: 'g2', tarjeta_id: 't1', concepto: 'b', monto: -100, fecha: '2026-12-10', notas: null },
-          { ...base, id: 'g3', tarjeta_id: 't1', concepto: 'c', monto: 999, fecha: '2026-12-11', notas: null },
+          { ...base, id: 'g1', tarjeta_id: 't1', concepto: 'a', monto: 500, fecha: '2026-11-20', meses: 1, con_intereses: false, monto_total: null, notas: null },
+          { ...base, id: 'g2', tarjeta_id: 't1', concepto: 'b', monto: -100, fecha: '2026-12-10', meses: 1, con_intereses: false, monto_total: null, notas: null },
+          { ...base, id: 'g3', tarjeta_id: 't1', concepto: 'c', monto: 999, fecha: '2026-12-11', meses: 1, con_intereses: false, monto_total: null, notas: null },
         ],
       },
       '2026-12-01',
@@ -138,5 +138,28 @@ describe('lo compartido en el calendario', () => {
       '2026-12-31',
     )
     expect(mapa.size).toBe(0)
+  })
+})
+
+describe('personas a las que les debo en el calendario', () => {
+  it('solo aparece el pago, con lo que le debo incluida la mensualidad', () => {
+    const aldo: Tarjeta = { ...tarjeta, id: 'p1', nombre: 'Aldo', tipo: 'persona', dia_corte: 13, dias_gracia: null }
+    const mapa = construirOcurrencias(
+      {
+        eventos: [],
+        cumpleanos: [],
+        tarjetas: [aldo],
+        gastos: [
+          { ...base, id: 'g1', tarjeta_id: 'p1', concepto: 'Kaiju', monto: 156, fecha: '2026-12-11', meses: 1, con_intereses: false, monto_total: null, notas: null },
+          { ...base, id: 'g2', tarjeta_id: 'p1', concepto: 'Tenis', monto: 600, fecha: '2026-11-01', meses: 6, con_intereses: false, monto_total: null, notas: null },
+        ],
+        compartidos: [],
+      },
+      '2026-12-01',
+      '2026-12-31',
+    )
+    const dia = mapa.get('2026-12-13') ?? []
+    expect(dia.map((o) => [o.categoria, o.titulo, o.monto])).toEqual([['pago', 'Pagar a Aldo', 256]])
+    expect([...mapa.values()].flat().some((o) => o.categoria === 'corte')).toBe(false)
   })
 })

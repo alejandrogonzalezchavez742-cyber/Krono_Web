@@ -30,6 +30,7 @@ const router = createBrowserRouter([
       { path: 'enfoque', lazy: diferida(() => import('@/features/enfoque/EnfoquePage'), (m) => m.EnfoquePage) },
       { path: 'constancia', lazy: diferida(() => import('@/features/constancia/ConstanciaPage'), (m) => m.ConstanciaPage) },
       { path: 'tarjetas', lazy: diferida(() => import('@/features/tarjetas/TarjetasPage'), (m) => m.TarjetasPage) },
+      { path: 'deudas', lazy: diferida(() => import('@/features/tarjetas/TarjetasPage'), (m) => m.DeudasPage) },
       { path: 'directorio', lazy: diferida(() => import('@/features/directorio/DirectorioPage'), (m) => m.DirectorioPage) },
       { path: 'compartido', lazy: diferida(() => import('@/features/compartir/CompartidoPage'), (m) => m.CompartidoPage) },
       { path: '*', element: <Navigate to="/" replace /> },

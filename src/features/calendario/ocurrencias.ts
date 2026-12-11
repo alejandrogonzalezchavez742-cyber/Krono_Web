@@ -7,7 +7,7 @@
 import { anioMes, dentro, deISO, normalizarMes } from '@/lib/fechas'
 import { formatoDiaMes } from '@/lib/formato'
 import type { Cumpleanos, Evento, FechaISO, Gasto, HoraISO, Recibido, Tarjeta } from '@/types/database'
-import { corteEn, gastosDelPeriodo, pagoDeCorte, periodoDeCorte, totalDe, type ReglaTarjeta } from '@/features/tarjetas/periodos'
+import { corteEn, esPersona, gastosDelPeriodo, pagoDeCorte, periodoDeCorte, totalDe, type ReglaTarjeta } from '@/features/tarjetas/periodos'
 import { ORDEN_CATEGORIAS, type Categoria } from './categorias'
 
 /** Los días de gracia llegan a 60: un pago visible puede venir de un corte de 2-3 meses antes. */
@@ -117,7 +117,7 @@ function ocurrenciasDeCumpleanos(
 function ocurrenciasDeTarjeta(
   t: ReglaTarjeta & { nombre: string },
   /** null = no mostrar montos */
-  gastos: Pick<Gasto, 'tarjeta_id' | 'fecha' | 'monto'>[] | null,
+  gastos: (Pick<Gasto, 'tarjeta_id' | 'fecha' | 'monto'> & Partial<Pick<Gasto, 'meses' | 'monto_total'>>)[] | null,
   tarjetaId: string,
   desde: FechaISO,
   hasta: FechaISO,
@@ -133,7 +133,8 @@ function ocurrenciasDeTarjeta(
     if (anio > fin.anio || (anio === fin.anio && mes > fin.mes)) break
     const corte = corteEn(t, anio, mes)
     const pago = pagoDeCorte(t, corte)
-    const verCorte = dentro(corte, desde, hasta)
+    // A una persona solo se le paga: no tiene corte aparte
+    const verCorte = !esPersona(t) && dentro(corte, desde, hasta)
     const verPago = dentro(pago, desde, hasta)
     if (!verCorte && !verPago) continue
     const periodo = periodoDeCorte(t, corte)
@@ -155,8 +156,9 @@ function ocurrenciasDeTarjeta(
         clave: `${prefijo}:pago:${pago}`,
         fecha: pago,
         categoria: 'pago',
-        titulo: `Fecha límite de pago · ${t.nombre}`,
-        detalle: `Monto del corte del ${formatoDiaMes(corte)}`,
+        ...(esPersona(t)
+          ? { titulo: `Pagar a ${t.nombre}`, detalle: `Lo del ${formatoDiaMes(periodo.inicio)} al ${formatoDiaMes(corte)}` }
+          : { titulo: `Fecha límite de pago · ${t.nombre}`, detalle: `Monto del corte del ${formatoDiaMes(corte)}` }),
       })
     }
   }

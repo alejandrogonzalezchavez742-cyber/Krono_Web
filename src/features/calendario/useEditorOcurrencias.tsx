@@ -22,7 +22,10 @@ export function useEditorOcurrencias() {
   const abrir = (o: Ocurrencia) => {
     if (o.origen.tipo === 'evento') setEditor({ tipo: 'evento', evento: o.origen.evento })
     else if (o.origen.tipo === 'cumpleanos') setEditor({ tipo: 'cumpleanos', cumpleanos: o.origen.cumpleanos })
-    else if (o.origen.tipo === 'tarjeta') void navegar(`/tarjetas?tarjeta=${o.origen.tarjeta.id}&fecha=${o.fecha}`)
+    else if (o.origen.tipo === 'tarjeta') {
+      const ruta = o.origen.tarjeta.tipo === 'persona' ? '/deudas' : '/tarjetas'
+      void navegar(`${ruta}?tarjeta=${o.origen.tarjeta.id}&fecha=${o.fecha}`)
+    }
     else void navegar('/compartido')
   }
 

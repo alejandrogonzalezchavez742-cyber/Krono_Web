@@ -2,7 +2,7 @@ import { hoyISO } from '@/lib/fechas'
 import { formatoDiaMes, formatoDiaMesLargo, formatoHora, formatoMoneda } from '@/lib/formato'
 import type { Recibido } from '@/types/database'
 import { cumpleanosEn, edadEn, ETIQUETA_CONTEXTO } from '@/features/calendario/ocurrencias'
-import { periodoQueContiene, totalDe, gastosDelPeriodo } from '@/features/tarjetas/periodos'
+import { esPersona, periodoQueContiene, totalDe, gastosDelPeriodo } from '@/features/tarjetas/periodos'
 
 /** Título y detalle legibles de algo recibido, para tarjetas y avisos. */
 export function describirRecibido(r: Recibido): { titulo: string; detalle: string } {
@@ -24,6 +24,7 @@ export function describirRecibido(r: Recibido): { titulo: string; detalle: strin
       const p = periodoQueContiene(r.datos, hoy)
       const gastos = (r.datos.gastos_por_dia ?? []).map((g) => ({ ...g, tarjeta_id: 't' }))
       const total = r.incluir_monto ? ` · ${formatoMoneda(totalDe(gastosDelPeriodo(gastos, 't', p)))}` : ''
+      if (esPersona(r.datos)) return { titulo: `Pagar a ${r.datos.nombre}`, detalle: `Pago ${formatoDiaMes(p.pago)}${total}` }
       return { titulo: r.datos.nombre, detalle: `Corte ${formatoDiaMes(p.corte)} · pago ${formatoDiaMes(p.pago)}${total}` }
     }
     case 'evento': {

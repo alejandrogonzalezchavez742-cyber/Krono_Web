@@ -1,4 +1,4 @@
-import { CalendarDays, CreditCard, House, KanbanSquare, LogOut, Repeat, Share2, Timer, Users } from 'lucide-react'
+import { CalendarDays, CreditCard, HandCoins, House, KanbanSquare, LogOut, Repeat, Share2, Timer, Users } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { BotonIcono } from '@/components/ui'
 import { cn } from '@/lib/cn'
@@ -29,6 +29,7 @@ const SECCIONES = [
     titulo: 'Registros',
     enlaces: [
       { a: '/tarjetas', nombre: 'Tarjetas', icono: CreditCard },
+      { a: '/deudas', nombre: 'Deudas', icono: HandCoins },
       { a: '/directorio', nombre: 'Directorio', icono: Users },
       { a: '/compartido', nombre: 'Compartido', icono: Share2 },
     ],
@@ -93,7 +94,7 @@ export function AppShell() {
 
       {/* Navegación inferior en móvil */}
       <nav aria-label="Principal" className="fixed inset-x-0 bottom-0 z-10 border-t border-borde bg-panel pb-[env(safe-area-inset-bottom)] lg:hidden">
-        <ul className="grid grid-cols-8">
+        <ul className="grid grid-cols-9">
           {TODOS.map((e) => (
             <li key={e.a}>
               <NavLink

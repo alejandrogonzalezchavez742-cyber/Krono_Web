@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { llaves, queryClient } from '@/lib/queryClient'
+import { ajustarDia, anioMes } from '@/lib/fechas'
 import { sinError, supabase } from '@/lib/supabase'
 import type { FechaISO, InsertarDe } from '@/types/database'
 import { MENSAJE_DATOS_SENSIBLES } from './datosSensibles'
@@ -11,13 +12,27 @@ export function useTarjetas() {
   })
 }
 
-/** Gastos de todas las tarjetas entre dos fechas (incluidas). */
+/** Plazo máximo de una compra a meses (el mismo límite que la base de datos). */
+export const MAX_MESES = 60
+
+/**
+ * Gastos de todas las tarjetas que pueden tener cargos entre dos fechas
+ * (incluidas): los hechos en el rango y las compras a meses anteriores que
+ * aún tienen mensualidades. Se reparten con gastosDelPeriodo / cargosDe.
+ */
 export function useGastosRango(desde: FechaISO, hasta: FechaISO) {
+  const { anio, mes } = anioMes(desde)
+  const desdeMeses = ajustarDia(anio, mes - MAX_MESES, 1)
   return useQuery({
     queryKey: llaves.gastosRango(desde, hasta),
     queryFn: async () =>
       sinError(
-        await supabase.from('gastos').select('*').gte('fecha', desde).lte('fecha', hasta).order('fecha', { ascending: false }),
+        await supabase
+          .from('gastos')
+          .select('*')
+          .lte('fecha', hasta)
+          .or(`fecha.gte.${desde},and(meses.gt.1,fecha.gte.${desdeMeses})`)
+          .order('fecha', { ascending: false }),
       ),
   })
 }

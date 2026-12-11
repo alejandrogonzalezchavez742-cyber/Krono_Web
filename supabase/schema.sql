@@ -278,12 +278,15 @@ create trigger trg_cumpleanos_actualizado
 
 -- ---------------------------------------------------------------------
 -- TARJETAS: recurrencia mensual (día de corte + fecha límite de pago)
+-- Una fila con tipo = 'persona' es alguien a quien le debo: solo tiene día
+-- de pago, que se guarda en dia_corte (el pago cae ese mismo día).
 -- ---------------------------------------------------------------------
 create table if not exists public.tarjetas (
     id                  uuid        primary key default gen_random_uuid(),
     user_id             uuid        not null default auth.uid()
                                     references auth.users (id) on delete cascade,
     nombre              text        not null check (btrim(nombre) <> '' and char_length(nombre) <= 100),
+    tipo                text        not null default 'tarjeta' check (tipo in ('tarjeta', 'persona')),
     -- 29, 30 o 31 en meses más cortos se ajustan al último día del mes
     dia_corte           smallint    not null check (dia_corte between 1 and 31),
     -- Se usa UNA de las dos: días de gracia tras el corte, o día fijo de pago
@@ -296,8 +299,20 @@ create table if not exists public.tarjetas (
     creado_en           timestamptz not null default now(),
     actualizado_en      timestamptz not null default now(),
 
-    constraint chk_tarjetas_pago check ((dias_gracia is null) <> (dia_limite_pago is null)),
     constraint uq_tarjetas_id_user unique (id, user_id)
+);
+
+-- Bases creadas antes de existir las personas
+alter table public.tarjetas
+    add column if not exists tipo text not null default 'tarjeta' check (tipo in ('tarjeta', 'persona'));
+
+-- Una tarjeta usa UNA regla de pago (días de gracia o día fijo); una persona, ninguna
+alter table public.tarjetas drop constraint if exists chk_tarjetas_pago;
+alter table public.tarjetas add constraint chk_tarjetas_pago check (
+    case tipo
+        when 'persona' then dias_gracia is null and dia_limite_pago is null
+        else (dias_gracia is null) <> (dia_limite_pago is null)
+    end
 );
 
 -- Krono solo guarda un alias de la tarjeta ("BBVA Azul", "Visa terminación 1234").
@@ -337,7 +352,8 @@ create trigger trg_tarjetas_actualizado
 
 -- ---------------------------------------------------------------------
 -- GASTOS por tarjeta. Total del periodo =
---   SUM(monto) WHERE fecha > corte_anterior AND fecha <= corte_actual
+--   SUM(monto) de public.cargos WHERE fecha > corte_anterior AND fecha <= corte_actual
+-- Una compra a meses (meses > 1) se reparte en mensualidades: ver public.cargos.
 -- ---------------------------------------------------------------------
 create table if not exists public.gastos (
     id              uuid          primary key default gen_random_uuid(),
@@ -348,6 +364,11 @@ create table if not exists public.gastos (
     -- Negativo = devolución o bonificación
     monto           numeric(12,2) not null check (monto <> 0),
     fecha           date          not null,
+    -- 1 = de contado; 2-60 = a meses, un cargo por mes desde la compra
+    meses           smallint      not null default 1 check (meses between 1 and 60),
+    con_intereses   boolean       not null default false,
+    -- Total a pagar con intereses (solo si con_intereses); sin intereses se reparte monto
+    monto_total     numeric(12,2) check (monto_total > 0),
     notas           text,
     creado_en       timestamptz   not null default now(),
     actualizado_en  timestamptz   not null default now(),
@@ -359,6 +380,40 @@ create table if not exists public.gastos (
 );
 
 create index if not exists idx_gastos_tarjeta_fecha on public.gastos (tarjeta_id, fecha);
+
+-- Bases creadas antes de existir las compras a meses
+alter table public.gastos add column if not exists meses smallint not null default 1 check (meses between 1 and 60);
+alter table public.gastos add column if not exists con_intereses boolean not null default false;
+alter table public.gastos add column if not exists monto_total numeric(12,2) check (monto_total > 0);
+
+-- A meses solo compras (no devoluciones); el total con intereses va solo con intereses
+alter table public.gastos drop constraint if exists chk_gastos_meses;
+alter table public.gastos add constraint chk_gastos_meses check (
+    (meses = 1 or monto > 0)
+    and (con_intereses = (monto_total is not null))
+    and (not con_intereses or meses > 1)
+);
+
+-- Cada gasto repartido en sus cargos: uno si es de contado, uno por mes si es
+-- a meses. El k-ésimo (desde 0) cae k meses después de la compra (29-31 se
+-- ajustan al último día de los meses cortos) y los centavos que sobran del
+-- reparto van en los primeros. Las mismas reglas que cargosDe() en
+-- src/features/tarjetas/periodos.ts.
+create or replace view public.cargos
+with (security_invoker = true)
+as
+    select g.id                                         as gasto_id,
+           g.user_id,
+           g.tarjeta_id,
+           (g.fecha + make_interval(months => k))::date as fecha,
+           k + 1                                        as cuota,
+           g.meses,
+           ((c.centavos / g.meses + case when k < c.centavos % g.meses then 1 else 0 end) / 100.0)::numeric(12,2) as monto
+    from public.gastos g
+    cross join lateral (select round(coalesce(g.monto_total, g.monto) * 100)::bigint as centavos) c
+    cross join lateral generate_series(0, g.meses - 1) as k;
+
+revoke all on public.cargos from anon;
 
 drop trigger if exists trg_gastos_actualizado on public.gastos;
 create trigger trg_gastos_actualizado
@@ -1120,16 +1175,18 @@ as $$
                 when 'tarjeta' then (
                     select jsonb_build_object(
                         'nombre', t.nombre,
+                        'tipo', t.tipo,
                         'dia_corte', t.dia_corte,
                         'dias_gracia', t.dias_gracia,
                         'dia_limite_pago', t.dia_limite_pago,
                         'activa', t.activa,
-                        -- Totales por día, sin conceptos: solo si se incluyeron montos
+                        -- Totales por día, sin conceptos: solo si se incluyeron montos.
+                        -- Las compras a meses ya llegan repartidas en sus mensualidades.
                         'gastos_por_dia', case when c.incluir_monto then (
                             select coalesce(jsonb_agg(jsonb_build_object('fecha', g.fecha, 'monto', g.total)), '[]'::jsonb)
                             from (
                                 select fecha, sum(monto) as total
-                                from public.gastos
+                                from public.cargos
                                 where tarjeta_id = t.id and fecha >= current_date - 500
                                 group by fecha
                             ) g) end)
@@ -1693,6 +1750,8 @@ immutable
 set search_path = ''
 as $$
     select case
+        -- A una persona se le paga el mismo día (su "corte" es su día de pago)
+        when p_tarjeta.tipo = 'persona' then p_corte
         when p_tarjeta.dias_gracia is not null then p_corte + p_tarjeta.dias_gracia
         else public.corte_en(
             p_tarjeta.dia_limite_pago,
@@ -1746,11 +1805,11 @@ begin
             v_corte := public.corte_en((r.t).dia_corte, (v_hoy + interval '1 month')::date);
         end if;
 
-        -- Corte en los próximos 3 días
+        -- Corte en los próximos 3 días (una persona no tiene corte: solo se avisa su pago)
         v_dias := v_corte - v_hoy;
-        if v_dias <= 3 then
+        if v_dias <= 3 and (r.t).tipo <> 'persona' then
             v_anterior := public.corte_en((r.t).dia_corte, (v_corte - interval '1 month')::date);
-            select coalesce(sum(monto), 0) into v_monto from public.gastos
+            select coalesce(sum(monto), 0) into v_monto from public.cargos
             where tarjeta_id = (r.t).id and fecha > v_anterior and fecha <= v_corte;
             v_cuando := case v_dias when 0 then 'es hoy' when 1 then 'es mañana' else 'es en ' || v_dias || ' días' end;
             -- Sin gastos registrados no se muestra "$0.00"
@@ -1770,16 +1829,22 @@ begin
         -- Fecha límite de pago en los próximos 3 días (puede venir de un corte de hasta 3 meses atrás)
         for k in 0..3 loop
             v_anterior := public.corte_en((r.t).dia_corte, (v_corte - make_interval(months => k))::date);
-            continue when v_anterior >= v_hoy;  -- ese corte aún no llega
+            -- Ese corte aún no llega. Una persona no tiene corte: su "corte" es el día de pago
+            continue when v_anterior >= v_hoy and (r.t).tipo <> 'persona';
             v_pago := public.pago_de_corte(r.t, v_anterior);
             v_dias := v_pago - v_hoy;
             continue when v_dias < 0 or v_dias > 3;
-            select coalesce(sum(monto), 0) into v_monto from public.gastos
+            select coalesce(sum(monto), 0) into v_monto from public.cargos
             where tarjeta_id = (r.t).id
               and fecha > public.corte_en((r.t).dia_corte, (v_anterior - interval '1 month')::date)
               and fecha <= v_anterior;
-            v_cuando := case v_dias when 0 then 'hoy es el último día para pagar' when 1 then 'mañana es el último día para pagar'
-                        else 'quedan ' || v_dias || ' días para pagar' end;
+            v_cuando := case
+                when (r.t).tipo = 'persona' then
+                    case v_dias when 0 then 'hoy le pagas' when 1 then 'mañana le pagas' else 'le pagas en ' || v_dias || ' días' end
+                else
+                    case v_dias when 0 then 'hoy es el último día para pagar' when 1 then 'mañana es el último día para pagar'
+                    else 'quedan ' || v_dias || ' días para pagar' end
+                end;
             v_total := case when r.con_monto and v_monto <> 0 then ': ' || to_char(v_monto, 'FM$999,999,990.00') else '' end;
             insert into public.recordatorios_tarjeta (user_id, tarjeta_id, tipo, fecha)
             values (r.uid, (r.t).id, 'pago', v_pago)
