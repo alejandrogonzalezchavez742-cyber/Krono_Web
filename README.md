@@ -15,6 +15,8 @@ Krono es el eje central: todo gira alrededor de lo que tienes que hacer y cuánd
 - [Modelo de datos](#modelo-de-datos)
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Instalación en local](#instalación-en-local)
+- [Avisos por correo](#avisos-por-correo-opcional-una-sola-cuenta)
+- [Publicar en Netlify](#publicar-en-netlify)
 - [Scripts](#scripts)
 - [Decisiones técnicas](#decisiones-técnicas)
 - [Roadmap](#roadmap)
@@ -43,6 +45,8 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Las tarjetas **completadas** se pueden **ocultar** (con «Mostrar ocultas» para verlas de nuevo) o **eliminar**.
 - El **enfoque es opcional**: solo las tareas con «Usar enfoque» muestran el botón del temporizador y el tiempo enfocado.
 - Un tablero se puede **compartir completo**: la otra persona lo ve siempre actualizado, sin tus notas ni las tarjetas ocultas, y puede mover sus tarjetas entre columnas, dejarles notas cortas y enfocarse en ellas. Crear, editar y eliminar sigue siendo solo del dueño; el historial dice quién hizo cada cambio.
+- **Actividad: quién cambió qué.** Cada tarjeta muestra quién la tocó por última vez («Tú · hace 5 min») y el panel *Actividad* lista el historial del tablero: creó, editó (y qué campos), movió, completó, ocultó o eliminó. Lo registra un trigger, así que no se puede falsear desde el navegador.
+- **Papelera.** Eliminar un tablero lo manda a la papelera: sus tareas dejan de verse en todos lados y quien lo tenía compartido deja de verlo. Se puede **restaurar durante 15 días**; después `pg_cron` lo borra de la base de datos con sus tareas, notas e historial.
 - Búsqueda sin importar acentos y filtro por prioridad (alta, media o baja).
 
 ### Enfoque
@@ -63,6 +67,7 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Cada tarjeta guarda su **día de corte** y su fecha límite de pago, ya sea por **días de gracia** o por un **día fijo** del mes.
 - Gastos individuales. Un monto negativo cuenta como **devolución**.
 - Total del periodo, con navegación entre periodos.
+- **Recordatorios** 3 días antes del corte («El corte de Oro es en 2 días. Llevas $1,000.50») y de la fecha límite de pago, también para tarjetas compartidas (con el monto solo si se compartió).
 - **Sin datos sensibles.** Cada tarjeta se guarda solo con un alias ("BBVA Azul", "Visa terminación 1234"). Al abrir Tarjetas aparece una alerta, el formulario lo recuerda en todo momento, y al guardar se bloquean números de tarjeta, CVV/NIP y fechas de vencimiento. La base de datos aplica la misma regla (`chk_tarjetas_sin_datos_sensibles`).
 
 ### Directorio
@@ -72,16 +77,31 @@ La pantalla de inicio reúne lo que importa hoy: los eventos del día y las tare
 - Desde un contacto se agrega su **cumpleaños**, que queda vinculado.
 
 ### Compartido
-- Comparte un **cumpleaños**, los **cortes y pagos de una tarjeta** o una **tarea o junta** con otra cuenta de Krono, escribiendo su correo.
+- Comparte un **cumpleaños**, los **cortes y pagos de una tarjeta**, una **tarea o junta** o un **tablero completo** con otra cuenta de Krono, escribiendo su correo.
 - La otra persona recibe un aviso y lo **acepta o lo rechaza**. Lo aceptado aparece en su calendario y en Hoy con la insignia «De (nombre)».
 - En **Enviados** ves a quién mandaste cada cosa y su estado (pendiente, aceptado o rechazado), y puedes **dejar de compartir** cuando quieras.
 - En las tareas compartidas, quien las recibe puede dejar **notas muy cortas** (máximo 140 caracteres) y **enfocarse** en ellas con el temporizador. Al terminar, quien la compartió recibe un aviso, por ejemplo: «Ana terminó 25 min de enfoque en «Renovar licencia»».
 - Los **montos de una tarjeta** solo se comparten si marcas la casilla, y antes aparece una **advertencia** que debes confirmar. Aun así, nunca se comparte el detalle de los gastos: solo el total por periodo.
 - Tus notas privadas nunca se comparten. Si borras el original, se retira automáticamente de quien lo recibió.
-- La **campana** de la barra superior reúne los avisos: solicitudes, respuestas, notas y enfoques terminados. Los nuevos también llegan como notificación del sistema.
+- En un **tablero compartido**, quien lo recibe puede mover las tarjetas, dejarles notas y enfocarse en las que usan enfoque; el dueño ve las notas dentro de su tarjeta y recibe un aviso por cada movimiento.
+- La **campana** de la barra superior reúne los avisos: solicitudes, respuestas, notas, movimientos, enfoques terminados, horas límite, cortes y el resumen del día. Los nuevos también llegan como notificación del sistema.
 
-### Alarmas
-Mientras Krono está abierto, revisa cada 30 segundos las juntas y tareas con alarma y lanza una notificación del sistema con sonido. Al abrirlo, también avisa las alarmas pendientes de ayer. Cada aviso se marca en la base de datos, así que no se repite al recargar la página ni en otra pestaña.
+### Avisos y alarmas
+Los avisos los genera el **servidor** con `pg_cron`, así que llegan a la campana aunque Krono esté cerrado:
+
+| Aviso | Cuándo |
+|---|---|
+| «Faltan 15 min para la hora límite de…» / «…empieza en 15 min» | 15 minutos antes de una tarea o junta con «Avisarme» (activado por defecto). |
+| «Llegó la hora límite de…» / «Es hora de…» | Al llegar la hora. |
+| Resumen del día | A la hora de avisos del perfil (7:00 por defecto, en tu zona horaria): lo que vence hoy, juntas, cumpleaños y tareas vencidas pendientes. |
+| Corte y pago de tarjeta | 3 días antes. |
+
+Con Krono abierto, además suena la alarma: la app revisa cada 30 segundos y marca cada aviso en la base de datos, así que no se repite al recargar ni en otra pestaña. Opcionalmente, los avisos de una cuenta también se mandan [por correo](#avisos-por-correo-opcional-una-sola-cuenta).
+
+### Cuenta
+- Registro con confirmación por correo y **recuperación de contraseña** («¿Olvidaste tu contraseña?»), que responde igual exista o no la cuenta para no revelar qué correos están registrados.
+- Sugiere los correos con los que ya entraste en ese navegador (se pueden olvidar).
+- Al salir o cambiar de cuenta, incluso desde otra pestaña, se borran de memoria los datos de la cuenta anterior.
 
 ### Modo claro y oscuro
 Hay tres opciones, que rotan con un clic: claro, oscuro o el del sistema. La opción se guarda en `localStorage` y, en modo sistema, el tema cambia en vivo cuando cambia el del sistema. Se aplica antes del primer pintado, sin destello. En modo oscuro, los colores de categoría son más brillantes para superar un contraste de 5:1 sobre el fondo carbón.
@@ -151,22 +171,32 @@ erDiagram
 | Tabla | Contenido |
 |---|---|
 | `perfiles` | Preferencias por usuario: zona horaria, duraciones del Pomodoro, hora de avisos. Se crea sola al registrarse. |
-| `tableros` | Tableros Kanban de cada usuario; `terminado` marca el proyecto terminado. |
-| `eventos` | Tareas y juntas: tablero (en tareas), fecha y hora (límite en tareas), contexto, prioridad, estado Kanban, `oculta`, `con_enfoque` y alarma. |
+| `tableros` | Tableros Kanban de cada usuario; `terminado` marca el proyecto terminado y `eliminado_en`, que está en la papelera. |
+| `eventos` | Tareas y juntas: tablero (en tareas), fecha y hora (límite en tareas), contexto, prioridad, estado Kanban, `oculta`, `con_enfoque`, alarma y cuándo se avisó (`alarma_notificada_en`, `aviso_previo_en`). |
+| `historial_tareas` | Quién cambió qué en cada tarjeta de un tablero. Lo escribe un trigger. |
 | `sesiones_enfoque` | Cada Pomodoro: inicio, fin, segundos planeados y reales, si se completó, y su vínculo. |
 | `habitos` / `registros_habito` | Hábitos con días programados, meta diaria y meta de minutos de enfoque; un registro por hábito y día. |
 | `cumpleanos` | Regla anual, con año conocido o no y vínculo opcional a un contacto. |
 | `tarjetas` / `gastos` | Regla de corte y pago; gastos por tarjeta. |
 | `contactos` | Directorio en 4 categorías. |
 | `compartidos` | Qué compartió quién con quién, si incluye montos y su estado (pendiente, aceptado o rechazado). |
-| `notas_compartidas` | Notas de hasta 140 caracteres sobre una tarea compartida. |
-| `avisos` | Bandeja de avisos de cada usuario; la llenan triggers, nunca el cliente. |
+| `notas_compartidas` | Notas de hasta 140 caracteres sobre una tarea compartida o una tarjeta de un tablero compartido; el nombre del autor lo pone la base. |
+| `avisos` | Bandeja de avisos de cada usuario; la llenan triggers y tareas programadas, nunca el cliente. |
+| `recordatorios_tarjeta` | Qué recordatorio de corte o pago ya se mandó a quién, para no repetirlo. Sin acceso desde la API. |
 
 | Vista | Para qué |
 |---|---|
 | `v_enfoque_por_evento` | Sesiones y segundos enfocados por tarea. |
 | `v_avance_habitos` | Avance de cada hábito por día: registros manuales más minutos de enfoque, y si se cumplió. |
 | `v_constancia_diaria` | Actividad por día para el mapa de calor. |
+
+| Tarea de `pg_cron` | Frecuencia | Qué hace |
+|---|---|---|
+| `krono-avisar-vencimientos` | cada minuto | Avisos de 15 minutos antes y de hora límite. |
+| `krono-resumen-diario` | cada 5 min | Resumen del día, una vez al día por usuario. |
+| `krono-avisar-tarjetas` | cada hora | Recordatorios de corte y pago. |
+| `krono-vaciar-papelera` | diario, 3:17 | Borra los tableros con más de 15 días en la papelera. |
+| `krono-enviar-correos` | cada minuto | Llama a la Edge Function de correo si hay avisos pendientes (solo si está configurada). |
 
 ### Seguridad
 
@@ -176,6 +206,7 @@ erDiagram
 - `user_id` toma `auth.uid()` por defecto: el frontend nunca lo envía.
 - Las restricciones `CHECK` validan las reglas en el servidor, no solo en el formulario. Por ejemplo: una junta exige contexto, fecha y hora; una tarjeta usa días de gracia **o** día fijo, nunca ambos; no hay alarma sin hora.
 - **Compartir no abre las tablas de origen.** El destinatario nunca lee `eventos`, `tarjetas` ni `gastos` del propietario: todo pasa por funciones `security definer` (`compartir`, `responder_compartido`, `recibidos`) que validan la propiedad y devuelven solo los campos necesarios. Las notas solo las escribe el destinatario de una tarea aceptada.
+- Las funciones internas (avisos programados, papelera, correo) **no se pueden llamar desde la API**: se les retira el permiso a `anon` y `authenticated`, y solo las ejecuta `pg_cron`.
 - Al borrar una tarea o un hábito, sus sesiones de enfoque **se conservan** sin vínculo (`ON DELETE SET NULL (columna)`), para no perder la historia de constancia.
 
 ---
@@ -184,8 +215,10 @@ erDiagram
 
 ```
 krono-web/
+├── public/_redirects           Netlify: toda ruta la resuelve index.html (SPA)
 ├── supabase/
-│   └── schema.sql              tablas, RLS, vistas, triggers y datos de ejemplo
+│   ├── schema.sql              tablas, RLS, vistas, triggers, tareas programadas y datos de ejemplo
+│   └── functions/enviar-correos/  Edge Function que manda los avisos por Gmail
 ├── src/
 │   ├── main.tsx                proveedores: tema → TanStack Query → sesión
 │   ├── App.tsx                 rutas (las secundarias se cargan bajo demanda)
@@ -207,6 +240,8 @@ krono-web/
 │       ├── eventos/            tablero Kanban, formulario de tarea o junta, fila de ocurrencia
 │       ├── enfoque/            máquina de estados Pomodoro, proveedor global y pantalla
 │       ├── constancia/         hábitos, rachas y mapa de calor
+│       ├── tableros/           tableros, historial (Actividad) y papelera
+│       ├── compartir/          envíos, recibidos, notas y campana de avisos
 │       ├── tarjetas/           periodos de facturación y gastos
 │       ├── directorio/         contactos
 │       ├── cumpleanos/         cumpleaños
@@ -238,8 +273,10 @@ npm install
 ### 2. Crear la base de datos
 
 1. Crea un proyecto en [supabase.com/dashboard](https://supabase.com/dashboard).
-2. Abre **SQL Editor → New query**, pega el contenido de [`supabase/schema.sql`](supabase/schema.sql) y pulsa **Run**.
-3. Opcional, para desarrollar más rápido: en **Authentication → Sign In / Providers → Email**, desactiva **Confirm email**. Así no hace falta confirmar el correo al registrarte.
+2. En **Database → Extensions**, activa **pg_cron** y **pg_net** (los usan los avisos programados y el correo).
+3. Abre **SQL Editor → New query**, pega el contenido de [`supabase/schema.sql`](supabase/schema.sql) y pulsa **Run**. Si el editor corta el texto al pegarlo (el script es largo), pégalo por secciones en orden, cada una en su propia consulta: el script es idempotente.
+4. Comprueba las tareas programadas con `select jobname, schedule from cron.job;`.
+5. Opcional, para desarrollar más rápido: en **Authentication → Sign In / Providers → Email**, desactiva **Confirm email**. Así no hace falta confirmar el correo al registrarte.
 
 ### 3. Configurar las variables de entorno
 
@@ -274,16 +311,32 @@ npx supabase gen types typescript --project-id <id-del-proyecto> > src/types/dat
 
 ---
 
-### Avisos por correo (opcional, una sola cuenta)
+## Avisos por correo (opcional, una sola cuenta)
 
 Los avisos de la campana (15 minutos antes, hora límite, resumen de las 7:00, cortes y pagos) se pueden mandar por correo a **una sola cuenta**, con Gmail:
 
 1. En la cuenta de Google que enviará: activa la verificación en 2 pasos y crea una **contraseña de aplicación** en <https://myaccount.google.com/apppasswords>.
-2. Supabase → **Edge Functions** → **Secrets**: `GMAIL_USUARIO`, `GMAIL_CONTRASENA_APP` y `CORREO_DESTINO`. La contraseña **nunca** va en el código ni en la base de datos.
-3. Despliega `supabase/functions/enviar-correos` con **Verify JWT desactivado**: la protege un token aleatorio que la base guarda en el Vault (`krono_token_correos`) y que nunca sale de ahí.
-4. Guarda en el Vault el correo destino (`krono_correo_destino`) y la URL de la función (`krono_url_correos`).
+2. Supabase → **Edge Functions** → **Secrets**: `GMAIL_USUARIO`, `GMAIL_CONTRASENA_APP` y `CORREO_DESTINO`. Opcional: `NOMBRE_REMITENTE` (por defecto «Pingui_Dev:Krono»). La contraseña **nunca** va en el código, en la base de datos ni en el chat: si se expone, bórrala en Google y crea otra.
+3. Despliega `supabase/functions/enviar-correos` (desde el editor del dashboard o con `npx supabase functions deploy enviar-correos`) con **Verify JWT desactivado**: la protege un token aleatorio que la base genera en el Vault (`krono_token_correos`) y que nunca sale de ahí.
+4. Guarda en el Vault, con `select vault.create_secret('<valor>', '<nombre>');`:
+   - `krono_correo_destino`: el correo de la cuenta de Krono que recibirá los avisos.
+   - `krono_url_correos`: `https://<proyecto>.supabase.co/functions/v1/enviar-correos`.
+   - `krono_llave_publica`: la *publishable key* del proyecto (la puerta de Supabase pide una llave en cada llamada; basta la pública).
 
-pg_cron llama a la función cada minuto, solo si hay avisos pendientes de esa cuenta. El destinatario es fijo: la función no acepta direcciones ni textos de fuera.
+pg_cron llama a la función cada minuto, solo si hay avisos pendientes de esa cuenta (de las últimas 2 horas). La función comprueba el token, vuelve a comprobar que cada aviso sea de la cuenta destino, escapa el texto antes de meterlo en el HTML y marca cada aviso como enviado solo cuando Gmail lo acepta. El destinatario es fijo: la función no acepta direcciones ni textos de fuera.
+
+---
+
+## Publicar en Netlify
+
+1. En Netlify, **Add new site → Import from Git** y elige este repositorio. Netlify detecta Vite: compila con `npm run build` y publica `dist/`.
+2. En **Keys and secrets** (o *Environment variables*) agrega solo `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY`. Son públicas; **nunca** pongas ahí una `sb_secret_…`, la `service_role` ni la contraseña de Gmail.
+3. Cada push a `main` publica una versión nueva. `public/_redirects` hace que rutas como `/tablero` funcionen al recargar.
+4. En Supabase → **Authentication → URL Configuration**:
+   - **Site URL:** la dirección de Netlify (por ejemplo `https://krono-web.netlify.app`), sin rutas.
+   - **Redirect URLs:** `https://krono-web.netlify.app/**` y, para desarrollar, `http://localhost:5173/**`.
+
+   Sin esto, los correos de confirmación y de recuperación de contraseña llevan a `localhost`.
 
 ## Scripts
 
@@ -310,11 +363,17 @@ pg_cron llama a la función cada minuto, solo si hay avisos pendientes de esa cu
 
 ## Roadmap
 
+**Hecho**
+- [x] Compartir entre cuentas (cumpleaños, tarjetas, tareas y tableros completos) con aceptar o rechazar.
+- [x] Varios tableros, proyecto terminado, historial de cambios y papelera de 15 días.
+- [x] Avisos del servidor: 15 minutos antes, hora límite, resumen diario y recordatorios de corte y pago.
+- [x] Avisos por correo para una cuenta, con Gmail y secretos fuera del código.
+- [x] Publicación en Netlify.
+
 **Próximo**
-- [ ] **Resumen semanal por correo** y aviso el día de cada cumpleaños: una Edge Function de Supabase programada con `pg_cron`, que usa las columnas `ultimo_aviso_*` del esquema para no repetir envíos.
-- [ ] **Avisos diarios** de cumpleaños, cortes (con el monto) y pagos, a partir de `perfiles.hora_avisos`.
+- [ ] Elegir la anticipación de los avisos (hoy 15 minutos y 3 días) y si llegan por correo.
 - [ ] **PWA instalable** con Service Worker, para recibir notificaciones push aunque la pestaña esté cerrada.
-- [ ] **Página de ajustes**: nombre, zona horaria y hora de avisos (las columnas ya existen en `perfiles`).
+- [ ] **Página de ajustes**: nombre, zona horaria y hora de avisos (las columnas ya existen en `perfiles`; hoy la hora de avisos es 7:00 por defecto).
 - [ ] Guardar el temporizador en curso en `localStorage` para que sobreviva a una recarga.
 
 **Después**
