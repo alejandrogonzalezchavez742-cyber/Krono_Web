@@ -421,6 +421,19 @@ function TableroCompartido({ recibido }: { recibido: Extract<Recibido, { tipo: '
   const { data: notas } = useNotas(recibido.id)
   const notasPorTarea = useMemo(() => agrupar(notas), [notas])
   const mover = useMoverTareaCompartida()
+  const [arrastrando, setArrastrando] = useState<string | null>(null)
+  const [destino, setDestino] = useState<EstadoEvento | null>(null)
+  // En un proyecto terminado ya no se mueve nada
+  const puedeMover = !datos.terminado
+
+  function soltar(ev: DragEvent, estado: EstadoEvento) {
+    ev.preventDefault()
+    const id = ev.dataTransfer.getData('text/plain')
+    setDestino(null)
+    setArrastrando(null)
+    const e = datos.tareas.find((x) => x.id === id)
+    if (e && e.estado !== estado) mover.mutate({ compartidoId: recibido.id, eventoId: id, estado })
+  }
 
   return (
     <>
@@ -445,7 +458,21 @@ function TableroCompartido({ recibido }: { recibido: Extract<Recibido, { tipo: '
         {ESTADOS.map((col, i) => {
           const tareas = ordenar(datos.tareas.filter((e) => e.estado === col.valor && pasa(e)))
           return (
-            <Columna key={col.valor} id={`c-${col.valor}`} titulo={col.etiqueta} cuenta={tareas.length}>
+            <Columna
+              key={col.valor}
+              id={`c-${col.valor}`}
+              titulo={col.etiqueta}
+              cuenta={tareas.length}
+              resaltada={destino === col.valor}
+              {...(puedeMover && {
+                onDragOver: (ev: DragEvent) => {
+                  ev.preventDefault()
+                  setDestino(col.valor)
+                },
+                onDragLeave: () => setDestino(null),
+                onDrop: (ev: DragEvent) => soltar(ev, col.valor),
+              })}
+            >
               {tareas.length ? (
                 <ul className="flex flex-col gap-2">
                   {tareas.map((e) => (
@@ -459,6 +486,8 @@ function TableroCompartido({ recibido }: { recibido: Extract<Recibido, { tipo: '
                       cambio={ultimos.get(e.id)}
                       cuantasNotas={notasPorTarea.get(e.id)?.length ?? 0}
                       moviendo={mover.isPending}
+                      arrastrando={arrastrando === e.id}
+                      onArrastrar={setArrastrando}
                       onMover={(delta) => mover.mutate({ compartidoId: recibido.id, eventoId: e.id, estado: ESTADOS[i + delta]!.valor })}
                       puedeIzquierda={i > 0}
                       puedeDerecha={i < ESTADOS.length - 1}
@@ -495,6 +524,8 @@ interface PropsTarjetaCompartida {
   cambio?: HistorialTarea
   cuantasNotas: number
   moviendo: boolean
+  arrastrando: boolean
+  onArrastrar: (id: string | null) => void
   onMover: (delta: -1 | 1) => void
   puedeIzquierda: boolean
   puedeDerecha: boolean
@@ -509,7 +540,21 @@ function TarjetaCompartida(p: PropsTarjetaCompartida) {
   const completada = e.estado === 'completada'
 
   return (
-    <li className={cn('group rounded-xl border border-borde bg-superficie p-3 shadow-sm', e.prioridad === 'alta' && !completada && 'border-l-4 border-l-tarea')}>
+    <li
+      draggable={!p.soloConsulta}
+      onDragStart={(ev) => {
+        ev.dataTransfer.setData('text/plain', e.id)
+        ev.dataTransfer.effectAllowed = 'move'
+        p.onArrastrar(e.id)
+      }}
+      onDragEnd={() => p.onArrastrar(null)}
+      className={cn(
+        'group rounded-xl border border-borde bg-superficie p-3 shadow-sm transition-opacity',
+        !p.soloConsulta && 'cursor-grab active:cursor-grabbing',
+        p.arrastrando && 'opacity-40',
+        e.prioridad === 'alta' && !completada && 'border-l-4 border-l-tarea',
+      )}
+    >
       <ContenidoTarjeta e={e} ahora={p.ahora} />
       <UltimoCambio cambio={p.cambio} />
       {verNotas && (
