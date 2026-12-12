@@ -1,7 +1,8 @@
 # Cabeceras de seguridad que Netlify agrega a todas las respuestas.
-# Si cambias de proyecto de Supabase, actualiza su URL en connect-src.
+# connect-src usa *.supabase.co: la URL exacta del proyecto es una variable de
+# entorno y el escaneo de secretos de Netlify falla si aparece en el repo.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://ykgkfuyjudroicwwcqro.supabase.co wss://ykgkfuyjudroicwwcqro.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
